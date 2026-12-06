@@ -16,10 +16,11 @@
 //! client.collection_rename(&path, "people").unwrap();
 //! ```
 
+use core::{error::Error, fmt};
+
 use alloc::string::{String, ToString};
 
 use io_free::io::Io;
-use thiserror::Error;
 
 use crate::{
     coroutine::{VdirFsError, VdirIo, rename},
@@ -27,15 +28,42 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_collection_rename`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirCollectionRenameError {
     /// The new name cannot name a collection next to the renamed one.
-    #[error("Vdir collection rename failed: invalid collection name {0:?}")]
     InvalidName(String),
 
     /// The rename failed.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
+}
+
+impl fmt::Display for VdirCollectionRenameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidName(name) => {
+                write!(
+                    f,
+                    "Vdir collection rename failed: invalid collection name {name:?}"
+                )
+            }
+            Self::Fs(err) => fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl Error for VdirCollectionRenameError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::InvalidName(_) => None,
+            Self::Fs(err) => err.source(),
+        }
+    }
+}
+
+impl From<VdirFsError> for VdirCollectionRenameError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Renames the collection at `path` to `name`, keeping the same parent

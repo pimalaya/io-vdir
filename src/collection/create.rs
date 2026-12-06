@@ -26,10 +26,11 @@
 //! client.collection_create(&collection).unwrap();
 //! ```
 
+use core::{error::Error, fmt};
+
 use alloc::vec::Vec;
 
 use io_free::io::Io;
-use thiserror::Error;
 
 use crate::{
     collection::{COLOR, DESCRIPTION, DISPLAYNAME, VdirCollection, meta_publish},
@@ -38,11 +39,37 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_collection_create`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirCollectionCreateError {
     /// A filesystem request of the creation failed.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
+}
+
+impl VdirCollectionCreateError {
+    /// The error this one forwards, message and source alike.
+    fn inner(&self) -> &(dyn Error + 'static) {
+        match self {
+            Self::Fs(err) => err,
+        }
+    }
+}
+
+impl fmt::Display for VdirCollectionCreateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.inner(), f)
+    }
+}
+
+impl Error for VdirCollectionCreateError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.inner().source()
+    }
+}
+
+impl From<VdirFsError> for VdirCollectionCreateError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Creates the directory of `collection` and its missing parents, then

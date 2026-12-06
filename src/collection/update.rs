@@ -20,10 +20,11 @@
 //! client.collection_update(&collection).unwrap();
 //! ```
 
+use core::{error::Error, fmt};
+
 use alloc::vec::Vec;
 
 use io_free::io::Io;
-use thiserror::Error;
 
 use crate::{
     collection::{COLOR, DESCRIPTION, DISPLAYNAME, VdirCollection, meta_publish},
@@ -32,11 +33,37 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_collection_update`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirCollectionUpdateError {
     /// A filesystem request of the update failed.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
+}
+
+impl VdirCollectionUpdateError {
+    /// The error this one forwards, message and source alike.
+    fn inner(&self) -> &(dyn Error + 'static) {
+        match self {
+            Self::Fs(err) => err,
+        }
+    }
+}
+
+impl fmt::Display for VdirCollectionUpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.inner(), f)
+    }
+}
+
+impl Error for VdirCollectionUpdateError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.inner().source()
+    }
+}
+
+impl From<VdirFsError> for VdirCollectionUpdateError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Writes the metadata of `collection` to disk, as a desired state.

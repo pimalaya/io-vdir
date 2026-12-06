@@ -3,7 +3,7 @@ name = "io-vdir"
 description = "Vdir client library for Rust"
 version = "0.3.0"
 authors = ["Clément DOUIN (soywod) <pimalaya.org@posteo.net>"]
-rust-version = "1.89"
+rust-version = "1.92"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 categories = ["api-bindings", "filesystem", "no-std"]
@@ -42,7 +42,6 @@ io-free = { version = "0.1", default-features = false }
 log = { version = "0.4", default-features = false }
 pimalaya-stream = { version = "0.4", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
-thiserror = { version = "2", default-features = false }
 
 [patch.crates-io]
 io-free = { git = "https://github.com/pimalaya/io-free", branch = "coroutine-v2" }

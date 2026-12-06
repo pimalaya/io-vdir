@@ -12,8 +12,9 @@
 //! client.collection_delete(&VdirPath::from("/tmp/vdir/contacts")).unwrap();
 //! ```
 
+use core::{error::Error, fmt};
+
 use io_free::io::Io;
-use thiserror::Error;
 
 use crate::{
     coroutine::{VdirFsError, VdirIo, at},
@@ -21,12 +22,38 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_collection_delete`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirCollectionDeleteError {
     /// The removal of the collection directory failed, a missing one
     /// included.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
+}
+
+impl VdirCollectionDeleteError {
+    /// The error this one forwards, message and source alike.
+    fn inner(&self) -> &(dyn Error + 'static) {
+        match self {
+            Self::Fs(err) => err,
+        }
+    }
+}
+
+impl fmt::Display for VdirCollectionDeleteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.inner(), f)
+    }
+}
+
+impl Error for VdirCollectionDeleteError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.inner().source()
+    }
+}
+
+impl From<VdirFsError> for VdirCollectionDeleteError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Removes the collection directory `path` with everything inside.

@@ -26,11 +26,12 @@
 //! println!("found {} items", entries.len());
 //! ```
 
+use core::{error::Error, fmt};
+
 use alloc::{collections::BTreeSet, string::ToString, vec::Vec};
 
 use io_free::{fs::FsKind, io::Io};
 use log::trace;
-use thiserror::Error;
 
 use crate::{
     coroutine::{VdirFsError, VdirIo, dir_entries, file_meta},
@@ -43,19 +44,53 @@ use crate::{
 
 /// Failure causes of [`vdir_item_list`] and the listings reading their
 /// items.
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirItemListError {
     /// The collection could not be listed.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
 
     /// The items listed could not be read.
-    #[error(transparent)]
-    Read(#[from] VdirItemReadError),
+    Read(VdirItemReadError),
 
     /// Something else than a directory is at the collection path.
-    #[error("Vdir item list failed: collection {0} is no directory")]
     NotDir(VdirPath),
+}
+
+impl fmt::Display for VdirItemListError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fs(err) => fmt::Display::fmt(err, f),
+            Self::Read(err) => fmt::Display::fmt(err, f),
+            Self::NotDir(path) => {
+                write!(
+                    f,
+                    "Vdir item list failed: collection {path} is no directory"
+                )
+            }
+        }
+    }
+}
+
+impl Error for VdirItemListError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Fs(err) => err.source(),
+            Self::Read(err) => err.source(),
+            Self::NotDir(_) => None,
+        }
+    }
+}
+
+impl From<VdirFsError> for VdirItemListError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
+}
+
+impl From<VdirItemReadError> for VdirItemListError {
+    fn from(err: VdirItemReadError) -> Self {
+        Self::Read(err)
+    }
 }
 
 /// Lists the `.vcf` and `.ics` items of `collection` with their stat,

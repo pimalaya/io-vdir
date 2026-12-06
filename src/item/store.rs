@@ -35,6 +35,8 @@
 //! println!("stored {} at {}", out.id, out.path);
 //! ```
 
+use core::{error::Error, fmt};
+
 use alloc::{
     string::{String, ToString},
     vec::Vec,
@@ -42,7 +44,6 @@ use alloc::{
 
 use io_free::io::Io;
 use log::debug;
-use thiserror::Error;
 
 use crate::{
     coroutine::{
@@ -54,23 +55,50 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_item_store`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirItemStoreError {
     /// The supplied id cannot name an item of the collection.
-    #[error("Vdir item store failed: invalid item id {0:?}")]
     InvalidId(String),
 
     /// An item is already stored under the id.
-    #[error("Vdir item store failed: item {0} already exists")]
     Exists(String),
 
     /// The item changed, or is gone, since the caller read it.
-    #[error("Vdir item store failed: item {0} changed since it was read")]
     Changed(String),
 
     /// A filesystem request of the store failed.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
+}
+
+impl fmt::Display for VdirItemStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidId(id) => write!(f, "Vdir item store failed: invalid item id {id:?}"),
+            Self::Exists(id) => write!(f, "Vdir item store failed: item {id} already exists"),
+            Self::Changed(id) => {
+                write!(
+                    f,
+                    "Vdir item store failed: item {id} changed since it was read"
+                )
+            }
+            Self::Fs(err) => fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl Error for VdirItemStoreError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Fs(err) => err.source(),
+            _ => None,
+        }
+    }
+}
+
+impl From<VdirFsError> for VdirItemStoreError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Successful output of [`vdir_item_store`].

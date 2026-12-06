@@ -22,6 +22,8 @@
 #[cfg(test)]
 pub(crate) mod script;
 
+use core::{error::Error, fmt};
+
 use alloc::vec::Vec;
 
 use io_free::{
@@ -34,7 +36,6 @@ use io_free::{
     vocab::Yields,
 };
 use log::warn;
-use thiserror::Error;
 
 use crate::path::VdirPath;
 
@@ -102,15 +103,26 @@ impl From<FsMeta> for VdirFileMeta {
 
 /// A filesystem request failed on a path.
 ///
-/// The host's own error, when it gave one, is the source of [`Self::err`].
-#[derive(Clone, Debug, Error)]
-#[error("{path}: {err}")]
+/// Its source is [`Self::err`], whose own source is the host's error when
+/// it gave one.
+#[derive(Clone, Debug)]
 pub struct VdirFsError {
     /// The path the request named, its first one for a rename or a copy.
     pub path: VdirPath,
     /// Why the request failed.
-    #[source]
     pub err: FsError,
+}
+
+impl fmt::Display for VdirFsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Vdir filesystem request on {} failed", self.path)
+    }
+}
+
+impl Error for VdirFsError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.err)
+    }
 }
 
 impl VdirFsError {

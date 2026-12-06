@@ -17,6 +17,8 @@
 //! println!("found {} collections", collections.len());
 //! ```
 
+use core::{error::Error, fmt};
+
 use alloc::{
     collections::BTreeSet,
     string::{String, ToString},
@@ -27,7 +29,6 @@ use io_free::{
     io::Io,
 };
 use log::trace;
-use thiserror::Error;
 
 use crate::{
     collection::{COLOR, DESCRIPTION, DISPLAYNAME, VdirCollection},
@@ -36,15 +37,42 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_collection_list`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirCollectionListError {
     /// The root could not be listed, or a metadata file read.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
 
     /// Something else than a directory is at the root.
-    #[error("Vdir collection list failed: root {0} is no directory")]
     NotDir(VdirPath),
+}
+
+impl fmt::Display for VdirCollectionListError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fs(err) => fmt::Display::fmt(err, f),
+            Self::NotDir(path) => {
+                write!(
+                    f,
+                    "Vdir collection list failed: root {path} is no directory"
+                )
+            }
+        }
+    }
+}
+
+impl Error for VdirCollectionListError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Fs(err) => err.source(),
+            Self::NotDir(_) => None,
+        }
+    }
+}
+
+impl From<VdirFsError> for VdirCollectionListError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Lists every collection directly under `root`, metadata loaded.

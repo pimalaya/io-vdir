@@ -299,7 +299,7 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#b65b41b64a4bc57739381d6b76a7644b7fb8a003"
+source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#45a7cce00721c6bb0670a8a009aa20c6e9727c3c"
 
 [[package]]
 name = "io-vdir"
@@ -312,7 +312,6 @@ dependencies = [
  "pimalaya-stream",
  "serde",
  "tempfile",
- "thiserror",
 ]
 
 [[package]]
@@ -408,7 +407,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "pimalaya-stream"
 version = "0.4.1"
-source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#6855e98e781a6c742535634f6eb4dced4a8e9e35"
+source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#f204308a3926049ab7270cb907726f9ce1cee745"
 dependencies = [
  "anyhow",
  "io-free",

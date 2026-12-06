@@ -11,12 +11,11 @@
 //! its own way (an Android storage bridge, an in-memory test double)
 //! builds them with the `client` feature alone.
 
-use core::{error::Error, future::Future};
+use core::{error::Error, fmt, future::Future};
 
 use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
 
 use io_free::{fs::Fs, io::Io};
-use thiserror::Error;
 
 use crate::{
     collection::{VdirCollection, create::*, delete::*, list::*, rename::*, update::*},
@@ -30,57 +29,168 @@ use crate::{
 
 /// Errors returned by the [`VdirClient`] and [`VdirClientAsync`]
 /// operations.
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum VdirClientError {
     /// A collection create coroutine failed.
-    #[error(transparent)]
-    VdirCollectionCreate(#[from] VdirCollectionCreateError),
+    CollectionCreate(VdirCollectionCreateError),
     /// A collection delete coroutine failed.
-    #[error(transparent)]
-    VdirCollectionDelete(#[from] VdirCollectionDeleteError),
+    CollectionDelete(VdirCollectionDeleteError),
     /// A collection list coroutine failed.
-    #[error(transparent)]
-    VdirCollectionList(#[from] VdirCollectionListError),
+    CollectionList(VdirCollectionListError),
     /// A collection rename coroutine failed.
-    #[error(transparent)]
-    VdirCollectionRename(#[from] VdirCollectionRenameError),
+    CollectionRename(VdirCollectionRenameError),
     /// A collection update coroutine failed.
-    #[error(transparent)]
-    VdirCollectionUpdate(#[from] VdirCollectionUpdateError),
+    CollectionUpdate(VdirCollectionUpdateError),
     /// An item locate coroutine failed.
-    #[error(transparent)]
-    VdirItemLocate(#[from] VdirItemLocateError),
+    ItemLocate(VdirItemLocateError),
     /// An item get coroutine failed.
-    #[error(transparent)]
-    VdirItemGet(#[from] VdirItemGetError),
+    ItemGet(VdirItemGetError),
     /// An item list coroutine failed, or the read of the items it
     /// listed.
-    #[error(transparent)]
-    VdirItemList(#[from] VdirItemListError),
+    ItemList(VdirItemListError),
     /// An item read coroutine failed.
-    #[error(transparent)]
-    VdirItemRead(#[from] VdirItemReadError),
+    ItemRead(VdirItemReadError),
     /// An item store coroutine failed.
-    #[error(transparent)]
-    VdirItemStore(#[from] VdirItemStoreError),
+    ItemStore(VdirItemStoreError),
     /// An item copy coroutine failed.
-    #[error(transparent)]
-    VdirItemCopy(#[from] VdirItemCopyError),
+    ItemCopy(VdirItemCopyError),
     /// An item move coroutine failed.
-    #[error(transparent)]
-    VdirItemMove(#[from] VdirItemMoveError),
+    ItemMove(VdirItemMoveError),
     /// An item delete coroutine failed.
-    #[error(transparent)]
-    VdirItemDelete(#[from] VdirItemDeleteError),
+    ItemDelete(VdirItemDeleteError),
     /// A coroutine of the caller's own failed on a filesystem request.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
     /// The random bytes of a new file name could not be drawn.
-    #[error("Failed to gather randomness for new file names: {0}")]
     Random(Box<dyn Error + Send + Sync>),
     /// The implementation's own means of answering requests failed.
-    #[error(transparent)]
     Transport(Box<dyn Error + Send + Sync>),
+}
+
+impl fmt::Display for VdirClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.inner() {
+            Some(err) => fmt::Display::fmt(err, f),
+            None => f.write_str("Failed to gather randomness for new file names"),
+        }
+    }
+}
+
+impl Error for VdirClientError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Random(err) => Some(&**err),
+            _ => self.inner()?.source(),
+        }
+    }
+}
+
+impl VdirClientError {
+    /// The error a variant forwards, message and source alike; none for
+    /// [`Self::Random`], which says its own message.
+    fn inner(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::CollectionCreate(err) => Some(err),
+            Self::CollectionDelete(err) => Some(err),
+            Self::CollectionList(err) => Some(err),
+            Self::CollectionRename(err) => Some(err),
+            Self::CollectionUpdate(err) => Some(err),
+            Self::ItemLocate(err) => Some(err),
+            Self::ItemGet(err) => Some(err),
+            Self::ItemList(err) => Some(err),
+            Self::ItemRead(err) => Some(err),
+            Self::ItemStore(err) => Some(err),
+            Self::ItemCopy(err) => Some(err),
+            Self::ItemMove(err) => Some(err),
+            Self::ItemDelete(err) => Some(err),
+            Self::Fs(err) => Some(err),
+            Self::Random(_) => None,
+            Self::Transport(err) => Some(&**err),
+        }
+    }
+}
+
+impl From<VdirCollectionCreateError> for VdirClientError {
+    fn from(err: VdirCollectionCreateError) -> Self {
+        Self::CollectionCreate(err)
+    }
+}
+
+impl From<VdirCollectionDeleteError> for VdirClientError {
+    fn from(err: VdirCollectionDeleteError) -> Self {
+        Self::CollectionDelete(err)
+    }
+}
+
+impl From<VdirCollectionListError> for VdirClientError {
+    fn from(err: VdirCollectionListError) -> Self {
+        Self::CollectionList(err)
+    }
+}
+
+impl From<VdirCollectionRenameError> for VdirClientError {
+    fn from(err: VdirCollectionRenameError) -> Self {
+        Self::CollectionRename(err)
+    }
+}
+
+impl From<VdirCollectionUpdateError> for VdirClientError {
+    fn from(err: VdirCollectionUpdateError) -> Self {
+        Self::CollectionUpdate(err)
+    }
+}
+
+impl From<VdirItemLocateError> for VdirClientError {
+    fn from(err: VdirItemLocateError) -> Self {
+        Self::ItemLocate(err)
+    }
+}
+
+impl From<VdirItemGetError> for VdirClientError {
+    fn from(err: VdirItemGetError) -> Self {
+        Self::ItemGet(err)
+    }
+}
+
+impl From<VdirItemListError> for VdirClientError {
+    fn from(err: VdirItemListError) -> Self {
+        Self::ItemList(err)
+    }
+}
+
+impl From<VdirItemReadError> for VdirClientError {
+    fn from(err: VdirItemReadError) -> Self {
+        Self::ItemRead(err)
+    }
+}
+
+impl From<VdirItemStoreError> for VdirClientError {
+    fn from(err: VdirItemStoreError) -> Self {
+        Self::ItemStore(err)
+    }
+}
+
+impl From<VdirItemCopyError> for VdirClientError {
+    fn from(err: VdirItemCopyError) -> Self {
+        Self::ItemCopy(err)
+    }
+}
+
+impl From<VdirItemMoveError> for VdirClientError {
+    fn from(err: VdirItemMoveError) -> Self {
+        Self::ItemMove(err)
+    }
+}
+
+impl From<VdirItemDeleteError> for VdirClientError {
+    fn from(err: VdirItemDeleteError) -> Self {
+        Self::ItemDelete(err)
+    }
+}
+
+impl From<VdirFsError> for VdirClientError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Emits the [`VdirClient`] and [`VdirClientAsync`] operation surfaces
@@ -467,5 +577,36 @@ mod tests {
         client.collection_create(&collection).unwrap();
         client.collection_update(&collection).unwrap();
         assert_eq!(client.drawn, 4);
+    }
+
+    /// Each message of a chain says its own level once: a forwarding
+    /// variant reads as the error it wraps, a filesystem error names its
+    /// path and leaves its cause to `source`.
+    #[test]
+    fn an_error_chain_says_each_level_once() {
+        use alloc::{boxed::Box, string::ToString};
+
+        use crate::coroutine::VdirFsError;
+
+        let fs = VdirFsError::new("/root/a.vcf".to_string(), FsError::NotFound);
+        let err = VdirClientError::ItemRead(VdirItemReadError::Fs(fs));
+        assert_eq!(
+            err.to_string(),
+            "Vdir filesystem request on /root/a.vcf failed"
+        );
+        let source = err.source().unwrap();
+        assert_eq!(source.to_string(), "Path not found");
+        assert!(source.source().is_none());
+
+        let drawn = FsError::PermissionDenied;
+        let err = VdirClientError::Random(Box::new(drawn));
+        assert_eq!(
+            err.to_string(),
+            "Failed to gather randomness for new file names"
+        );
+        assert_eq!(
+            err.source().unwrap().to_string(),
+            "Permission denied on path"
+        );
     }
 }

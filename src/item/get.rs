@@ -21,8 +21,9 @@
 //! println!("{} bytes", item.contents.len());
 //! ```
 
+use core::{error::Error, fmt};
+
 use io_free::io::Io;
-use thiserror::Error;
 
 use crate::{
     coroutine::{VdirFsError, VdirIo, at, file_meta},
@@ -31,21 +32,52 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_item_get`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirItemGetError {
     /// The inner locate coroutine failed.
-    #[error(transparent)]
-    Locate(#[from] VdirItemLocateError),
+    Locate(VdirItemLocateError),
 
     /// The located item file is no longer a regular file, or cannot be
     /// stat'd.
-    #[error("Vdir item get failed: cannot read item file {0}")]
     Unreadable(VdirPath),
 
     /// The stat was interrupted, or the read of the located item file
     /// failed.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
+}
+
+impl fmt::Display for VdirItemGetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Locate(err) => fmt::Display::fmt(err, f),
+            Self::Unreadable(path) => {
+                write!(f, "Vdir item get failed: cannot read item file {path}")
+            }
+            Self::Fs(err) => fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl Error for VdirItemGetError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Locate(err) => err.source(),
+            Self::Unreadable(_) => None,
+            Self::Fs(err) => err.source(),
+        }
+    }
+}
+
+impl From<VdirItemLocateError> for VdirItemGetError {
+    fn from(err: VdirItemLocateError) -> Self {
+        Self::Locate(err)
+    }
+}
+
+impl From<VdirFsError> for VdirItemGetError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Locates the item `id` in `collection`, stats it, then reads it.

@@ -258,7 +258,7 @@ fn unreadable_item_fails_the_listing() {
     }
 
     match client.item_list_read(&contacts) {
-        Err(VdirClientError::VdirItemList(VdirItemListError::Read(VdirItemReadError::Fs(err)))) => {
+        Err(VdirClientError::ItemList(VdirItemListError::Read(VdirItemReadError::Fs(err)))) => {
             assert_eq!(err.path, alice);
             assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
         }
@@ -314,7 +314,7 @@ fn entry_that_cannot_be_read_fails_the_batch() {
     fs::create_dir(alice.as_str()).expect("create a directory in its place");
 
     match client.item_read(&entries) {
-        Err(VdirClientError::VdirItemRead(VdirItemReadError::Fs(err))) => {
+        Err(VdirClientError::ItemRead(VdirItemReadError::Fs(err))) => {
             assert_eq!(err.path, alice)
         }
         other => panic!("expected a read failure, got {other:?}"),
@@ -371,7 +371,7 @@ fn conditional_stores_check_the_item_on_disk() {
         store(&mut client, VdirItemStoreMode::IfAbsent, b"second").expect_err("create alice twice");
     assert!(matches!(
         err,
-        VdirClientError::VdirItemStore(VdirItemStoreError::Exists(_))
+        VdirClientError::ItemStore(VdirItemStoreError::Exists(_))
     ));
 
     let read = client.item_get(&contacts, "alice").expect("get alice");
@@ -383,7 +383,7 @@ fn conditional_stores_check_the_item_on_disk() {
     let err = store(&mut client, mode, b"mine").expect_err("stale store");
     assert!(matches!(
         err,
-        VdirClientError::VdirItemStore(VdirItemStoreError::Changed(_))
+        VdirClientError::ItemStore(VdirItemStoreError::Changed(_))
     ));
 
     let read = client.item_get(&contacts, "alice").expect("get alice");
@@ -421,7 +421,7 @@ fn a_temporary_file_left_behind_is_never_replaced() {
     );
 
     match client.run(coroutine) {
-        Err(VdirClientError::VdirItemStore(VdirItemStoreError::Fs(err))) => {
+        Err(VdirClientError::ItemStore(VdirItemStoreError::Fs(err))) => {
             assert_eq!(err.path, tmp);
             assert!(matches!(err.err, FsError::AlreadyExists), "{err:?}");
         }
@@ -496,7 +496,7 @@ fn a_reused_random_never_replaces_a_minted_item() {
     let first = store(b"FIRST").expect("first store");
 
     match store(b"SECOND") {
-        Err(VdirClientError::VdirItemStore(VdirItemStoreError::Fs(err))) => {
+        Err(VdirClientError::ItemStore(VdirItemStoreError::Fs(err))) => {
             assert_eq!(err.path, first.path);
             assert!(matches!(err.err, FsError::AlreadyExists), "{err:?}");
         }
@@ -550,7 +550,7 @@ fn a_metadata_tmp_symlink_is_never_written_through() {
     let coroutine = vdir_collection_update(io_vdir::client::IO, &collection, &random);
 
     match client.run(coroutine) {
-        Err(VdirClientError::VdirCollectionUpdate(VdirCollectionUpdateError::Fs(err))) => {
+        Err(VdirClientError::CollectionUpdate(VdirCollectionUpdateError::Fs(err))) => {
             assert_eq!(err.path, tmp);
             assert!(matches!(err.err, FsError::AlreadyExists), "{err:?}");
         }
@@ -623,7 +623,7 @@ fn listing_a_file_fails() {
         client.item_list_read(&file).map(drop),
     ] {
         match listed {
-            Err(VdirClientError::VdirItemList(VdirItemListError::NotDir(path))) => {
+            Err(VdirClientError::ItemList(VdirItemListError::NotDir(path))) => {
                 assert_eq!(path, file);
             }
             other => panic!("expected a collection that is no directory, got {other:?}"),
@@ -632,7 +632,7 @@ fn listing_a_file_fails() {
 
     let mut client = VdirClientStd::new(file.clone());
     match client.collection_list() {
-        Err(VdirClientError::VdirCollectionList(VdirCollectionListError::NotDir(path))) => {
+        Err(VdirClientError::CollectionList(VdirCollectionListError::NotDir(path))) => {
             assert_eq!(path, file);
         }
         other => panic!("expected a root that is no directory, got {other:?}"),

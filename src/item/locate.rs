@@ -19,10 +19,11 @@
 //! println!("located {} ({:?})", out.path, out.kind);
 //! ```
 
+use core::{error::Error, fmt};
+
 use alloc::string::{String, ToString};
 
 use io_free::io::Io;
-use thiserror::Error;
 
 use crate::{
     coroutine::{VdirFsError, VdirIo, is_file},
@@ -31,19 +32,41 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_item_locate`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirItemLocateError {
     /// No item with the given id exists in the collection.
-    #[error("Vdir item locate failed: item {0} not found")]
     NotFound(String),
 
     /// The given id cannot name an item of the collection.
-    #[error("Vdir item locate failed: invalid item id {0:?}")]
     InvalidId(String),
 
     /// A probe was interrupted.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
+}
+
+impl fmt::Display for VdirItemLocateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(id) => write!(f, "Vdir item locate failed: item {id} not found"),
+            Self::InvalidId(id) => write!(f, "Vdir item locate failed: invalid item id {id:?}"),
+            Self::Fs(err) => fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl Error for VdirItemLocateError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Fs(err) => err.source(),
+            _ => None,
+        }
+    }
+}
+
+impl From<VdirFsError> for VdirItemLocateError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Successful output of [`vdir_item_locate`].

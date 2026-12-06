@@ -19,8 +19,9 @@
 //! client.item_move(&contacts, &work, "alice").unwrap();
 //! ```
 
+use core::{error::Error, fmt};
+
 use io_free::io::Io;
-use thiserror::Error;
 
 use crate::{
     coroutine::{VdirFsError, VdirIo, rename},
@@ -29,15 +30,47 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_item_move`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirItemMoveError {
     /// The inner locate coroutine failed.
-    #[error(transparent)]
-    Locate(#[from] VdirItemLocateError),
+    Locate(VdirItemLocateError),
 
     /// The rename failed.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
+}
+
+impl VdirItemMoveError {
+    /// The error this one forwards, message and source alike.
+    fn inner(&self) -> &(dyn Error + 'static) {
+        match self {
+            Self::Locate(err) => err,
+            Self::Fs(err) => err,
+        }
+    }
+}
+
+impl fmt::Display for VdirItemMoveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.inner(), f)
+    }
+}
+
+impl Error for VdirItemMoveError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.inner().source()
+    }
+}
+
+impl From<VdirItemLocateError> for VdirItemMoveError {
+    fn from(err: VdirItemLocateError) -> Self {
+        Self::Locate(err)
+    }
+}
+
+impl From<VdirFsError> for VdirItemMoveError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Moves the item `id` from `source` into `target` with one rename,

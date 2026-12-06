@@ -25,11 +25,12 @@
 //! println!("read {}, skipped {}", out.items.len(), out.unreadable.len());
 //! ```
 
+use core::{error::Error, fmt};
+
 use alloc::collections::{BTreeMap, BTreeSet};
 
 use io_free::{fs::FsError, io::Io};
 use log::trace;
-use thiserror::Error;
 
 use crate::{
     coroutine::{VdirFsError, VdirIo, at},
@@ -37,12 +38,38 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_item_read`] and [`vdir_item_read_readable`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirItemReadError {
     /// A read failed: interrupted, or, for [`vdir_item_read`], failing
     /// for another reason than a file gone.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
+}
+
+impl VdirItemReadError {
+    /// The error this one forwards, message and source alike.
+    fn inner(&self) -> &(dyn Error + 'static) {
+        match self {
+            Self::Fs(err) => err,
+        }
+    }
+}
+
+impl fmt::Display for VdirItemReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.inner(), f)
+    }
+}
+
+impl Error for VdirItemReadError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.inner().source()
+    }
+}
+
+impl From<VdirFsError> for VdirItemReadError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Successful output of [`vdir_item_read_readable`].

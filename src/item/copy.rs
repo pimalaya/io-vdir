@@ -26,8 +26,9 @@
 //! client.item_copy(&contacts, &work, "alice").unwrap();
 //! ```
 
+use core::{error::Error, fmt};
+
 use io_free::io::Io;
-use thiserror::Error;
 
 use crate::{
     coroutine::{VdirFsError, VdirIo, at, tmp_create, tmp_discard, tmp_rename},
@@ -36,15 +37,47 @@ use crate::{
 };
 
 /// Failure causes of [`vdir_item_copy`].
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug)]
 pub enum VdirItemCopyError {
     /// The inner locate coroutine failed.
-    #[error(transparent)]
-    Locate(#[from] VdirItemLocateError),
+    Locate(VdirItemLocateError),
 
     /// A filesystem request of the copy failed.
-    #[error(transparent)]
-    Fs(#[from] VdirFsError),
+    Fs(VdirFsError),
+}
+
+impl VdirItemCopyError {
+    /// The error this one forwards, message and source alike.
+    fn inner(&self) -> &(dyn Error + 'static) {
+        match self {
+            Self::Locate(err) => err,
+            Self::Fs(err) => err,
+        }
+    }
+}
+
+impl fmt::Display for VdirItemCopyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.inner(), f)
+    }
+}
+
+impl Error for VdirItemCopyError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.inner().source()
+    }
+}
+
+impl From<VdirItemLocateError> for VdirItemCopyError {
+    fn from(err: VdirItemLocateError) -> Self {
+        Self::Locate(err)
+    }
+}
+
+impl From<VdirFsError> for VdirItemCopyError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
 }
 
 /// Copies the item `id` from `source` into `target`, keeping its id and
