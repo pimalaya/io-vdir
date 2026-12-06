@@ -16,43 +16,53 @@ An item listing SHALL return, for each item of the collection, its id, its kind,
 
 - GIVEN a collection of 5,000 items
 - WHEN it is listed
-- THEN one directory read and one stat request were yielded, and no read
+- THEN one directory read and one stat request per item were asked, and no read
 
 ### Requirement: Only a regular file with a non-empty id is an item
 
-A listing SHALL return a directory entry only when its name is `<id>.vcf` or `<id>.ics` with a non-empty id and the stat sees a regular file behind it, links followed. A directory named like an item, a dangling link, a metadata file and a leftover temporary file are not items. A file named exactly .vcf or .ics is not one either: the dot opens its name, it does not close a stem, so it has no id.
+A listing SHALL return a directory entry only when its name is `<id>.vcf` or `<id>.ics` with a non-empty id, the directory read says a regular file is behind it, links followed, and its stat still does. A directory named like an item, a dangling link, a metadata file and a leftover temporary file are not items, and only the entries the directory read gives as regular files are stat'd. A file named exactly .vcf or .ics is not one either: the dot opens its name, it does not close a stem, so it has no id.
 
 #### Scenario: A directory named like an item
 
 - GIVEN a collection holding the item alice.vcf, a directory folder.ics and a dangling link dangling.vcf
 - WHEN it is listed
-- THEN only alice is returned and no error is raised
+- THEN only alice is returned, only alice.vcf was stat'd, and no error is raised
 
 ### Requirement: A batch read reports what it could not read
 
-The batch read coroutine SHALL return the items it was given bytes for beside the entries it was not, and SHALL NOT fail or substitute empty bytes for them. Reading one item by id SHALL fail naming the path instead.
+`vdir_item_read_readable` SHALL return the items it read beside each entry it could not, with the `FsError` its read failed with, and SHALL NOT fail but on an interruption, nor substitute empty bytes. `vdir_item_read` SHALL instead fail on the first entry it cannot read, naming its path, but leave out without failing an entry whose file is gone (`FsError::NotFound`). Reading one item by id (`vdir_item_get`) SHALL fail naming the path.
 
-#### Scenario: An entry missing from the reply
+#### Scenario: An entry that cannot be read
 
 - GIVEN a batch read of two entries
-- WHEN the driver's reply holds the bytes of one
-- THEN the read completes with that item and the other entry is reported as unreadable
+- WHEN the host fails the read of the second with a permission error
+- THEN `vdir_item_read_readable` completes with the first item and reports the second entry with that error
 
 ### Requirement: A client listing fails rather than shrinks
 
-`VdirClient::list_items` and `VdirClient::read_items` SHALL fail, naming the path and the error, when a listed entry cannot be read. A caller that compares listings takes a missing item for a deleted one, so a listing that aborts is safe and one that silently shrinks is not. An entry whose file no longer exists when it is read was deleted since the listing: it is gone, and SHALL be left out without failing.
+`VdirClient::item_list_read` and `VdirClient::item_read` (`vdir_item_list_read` and `vdir_item_read`) SHALL fail, naming the path and the error, when a listed entry cannot be read. A caller that compares listings takes a missing item for a deleted one, so a listing that aborts is safe and one that silently shrinks is not. An entry whose file no longer exists when it is read was deleted since the listing: it is gone, and SHALL be left out without failing.
 
-`VdirClient::list_readable_items` and `VdirClient::read_readable_items` SHALL instead return the items they could read together with every entry they could not and the error its read failed with, the vanished ones included, so the caller holds both. Every other run of the std client SHALL fail on the first file it cannot read, naming its path.
+`VdirClient::item_list_read_readable` and `VdirClient::item_read_readable` SHALL instead return the items they could read together with every entry they could not and the error its read failed with, the vanished ones included, so the caller holds both. Every other operation reading a file (a metadata file of a listed collection, an item by id) SHALL fail on a file it cannot read, naming its path.
 
 #### Scenario: An item without read permission
 
 - GIVEN a collection holding alice and bob, alice's file not readable
-- WHEN it is listed with `list_items`
+- WHEN it is listed with `item_list_read`
 - THEN the listing fails naming alice's path and the permission error
-- AND `list_readable_items` returns bob beside the entry of alice and that error
+- AND `item_list_read_readable` returns bob beside the entry of alice and that error
 
 #### Scenario: An item removed after the listing
 
 - GIVEN the entries of a listing, one of whose files was removed since
-- WHEN they are read with `read_items`
+- WHEN they are read with `item_read`
 - THEN the other items are returned and no error is raised
+
+### Requirement: A collection path that is no directory fails its listing
+
+An item listing of a collection path, and a collection listing of a root, SHALL list nothing when nothing is there, and SHALL fail with `NotDir` naming the path when something else than a directory is there, symbolic links followed. A directory read finding no directory fails with `FsError::NotFound` either way, so only then SHALL the path be stat'd to tell the two apart; a stat failing for another reason than a missing path fails the listing naming it.
+
+#### Scenario: A collection path that is a regular file
+
+- GIVEN a regular file at the path of a collection
+- WHEN its items are listed, or listed and read
+- THEN the listing fails with `VdirItemListError::NotDir` naming that path

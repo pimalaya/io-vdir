@@ -14,7 +14,7 @@ change: coroutine-v2
 - [x] Port every test of master (names kept but the ten below), add a test per new risk.
 - [x] Example, README, docs/architecture.md, AGENTS.md conventions line, CONTRIBUTING feature matrix, CHANGELOG.
 - [x] Checks: fmt, `cargo test --all-features`, clippy `-D warnings` on every feature set, rustdoc `-D warnings`, `--no-default-features`, `--no-default-features --features client` (no pimalaya-stream, no getrandom in its tree), cargo-deny.
-- [ ] Fold the delta into cairn/spec (a new cairn/spec/client.md for its ADDED client requirements; the replies capability keeps only its ADDED requirement), log, archive (controller).
+- [x] Fold the delta into cairn/spec (a new cairn/spec/client.md for its ADDED client requirements; the replies capability keeps only its ADDED requirement), log, archive (controller).
 - [ ] Move cardamum, calendula, unfog and journal onto the trait pair (their own rounds, wave 4).
 
 ## Tests of master not kept under their name

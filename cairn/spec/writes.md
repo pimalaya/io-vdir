@@ -12,25 +12,33 @@ How bytes reach a collection: what a reader may observe while a write is in flig
 
 Every file entering a vdir SHALL be written to a temporary sibling carrying the `.tmp` extension and renamed onto its final name: an item written from a caller's bytes, an item copied from another collection, and a metadata file written by a collection create or update alike. A reader listing the collection SHALL never observe a name it recognises as an item or a metadata file until every byte behind that name is there. The vdir format asks for exactly this, since it has no other way to keep a reader from seeing half a file.
 
-The temporary name of an item SHALL be drawn from random bytes the coroutine requests, `<id>.<ext>.<random>.tmp`, so two writers of one id never share a temporary file. A writer that dies leaves its own behind, which no later write reuses or removes.
+The temporary name of an item SHALL be built from the `tmp` bytes of the `VdirRandom` the operation is given, `<id>.<ext>.<random>.tmp`, so two writers of one id given distinct bytes never share a temporary file. The temporary item file SHALL first be created empty with `FsFileWriteMode::CreateNew`, a file there failing the operation with `AlreadyExists` naming it, so a write never replaces a file it did not create; then a store SHALL write its bytes into it with `FsFileWriteMode::Create`, handed to the host without a copy, and a copy SHALL copy the source over it. A write, a copy or a rename failing but for an interruption SHALL remove the temporary file, the operation failing with that error. A store into a collection whose directory is missing SHALL create it, with its missing parents, only after the creation of its empty file failed with `NotFound`, then create that file again; a copy into a missing collection fails. A writer that dies leaves its own temporary file behind, which no later write reuses or removes.
+
+The temporary name of a metadata file SHALL be built from the same `tmp` bytes, `<name>.<random>.tmp` (`displayname.<random>.tmp`, `description.<random>.tmp`, `color.<random>.tmp`), and staged as an item is: created empty with `FsFileWriteMode::CreateNew`, a file or a symbolic link there failing the create or update with `AlreadyExists` naming it, then its value written into it with `FsFileWriteMode::Create`. Two writers of one collection given distinct bytes never share a temporary file, and none writes through a link another planted. A missing collection directory SHALL be created when that creation fails with `NotFound`, and the creation asked again. Every value is staged before the first rename; a failure but an interruption SHALL remove every temporary file written and not renamed yet. Neither listing takes a stray temporary metadata file for an item or a metadata file: its extension is `.tmp`, and a collection listing reads the metadata files by their names.
 
 #### Scenario: A stored item
 
 - GIVEN an item stored into a collection
 - WHEN the store completes
-- THEN the bytes were written to `<id>.<ext>.<random>.tmp` and renamed onto `<id>.<ext>`
+- THEN `<id>.<ext>.<random>.tmp` was created empty, the bytes written into it, and it was renamed onto `<id>.<ext>`
 
 #### Scenario: Two stores of one id at once
 
-- GIVEN two stores of the id alice in flight in one collection
+- GIVEN two stores of the id alice in flight in one collection, given distinct random bytes
 - WHEN both stage their bytes
 - THEN each wrote a temporary file of its own, and each rename publishes one whole item
+
+#### Scenario: A temporary file already there
+
+- GIVEN a file another writer left at the temporary name a store is given
+- WHEN the store runs
+- THEN it fails with `AlreadyExists` naming that file, which keeps its bytes, and no item is published
 
 #### Scenario: A copied item
 
 - GIVEN an item copied into another collection
 - WHEN the copy completes
-- THEN the bytes were copied to `<id>.<ext>.<random>.tmp` in the target and renamed onto `<id>.<ext>`, leaving no `.tmp` file behind
+- THEN `<id>.<ext>.<random>.tmp` was created empty in the target, the bytes copied over it, and it was renamed onto `<id>.<ext>`, leaving no `.tmp` file behind
 
 #### Scenario: A copy onto an item that already exists
 
@@ -38,11 +46,29 @@ The temporary name of an item SHALL be drawn from random bytes the coroutine req
 - WHEN a copy replaces it and dies partway through
 - THEN the item under that name is still the one that was there, whole
 
+#### Scenario: A rename that fails
+
+- GIVEN a store whose final name is a directory that is not empty
+- WHEN its rename fails
+- THEN the store fails with the rename's error and its temporary file is gone
+
 #### Scenario: A created collection carrying metadata
 
 - GIVEN a collection created with a display name
 - WHEN the create completes
-- THEN the display name was written to its `.tmp` sibling and renamed onto the metadata file name
+- THEN the display name was written to `displayname.<random>.tmp`, created empty first, and renamed onto the metadata file name
+
+#### Scenario: Two updates of one collection at once
+
+- GIVEN an update of a collection's display name that staged its value
+- WHEN another update of the same display name runs to completion before the first renames
+- THEN both succeed, each through a temporary file of its own, the first one's value is published last, and no temporary file is left
+
+#### Scenario: A symbolic link at a temporary metadata name
+
+- GIVEN a symbolic link to an item at the temporary name an update of the display name is given
+- WHEN the update runs
+- THEN it fails with `AlreadyExists` naming the link, and the item keeps its bytes
 
 ### Requirement: Collection metadata is a desired state, not a patch
 
@@ -60,13 +86,29 @@ Moving an item into another collection SHALL be one rename from the source path 
 
 ### Requirement: Removing what is already absent is a success
 
-A coroutine asking for a file to be gone SHALL be satisfied by its absence. Removing a path that does not exist SHALL NOT fail.
+A coroutine removing a file in passing SHALL be satisfied by its absence: a metadata file a collection update clears, a temporary file it discards, an item file gone between its lookup and its removal. Removing such a path that does not exist SHALL NOT fail.
+
+A caller deleting a collection or an item that is not there SHALL get a failure: a collection delete of a missing directory fails with `NotFound` naming it, and an item delete of an id no file holds fails its lookup.
+
+#### Scenario: A cleared metadata file already gone
+
+- GIVEN a collection with no description file
+- WHEN it is updated with no description
+- THEN the update succeeds
+
+#### Scenario: Deleting a missing item
+
+- GIVEN a collection holding no item alice
+- WHEN alice is deleted
+- THEN the delete fails with a lookup error
 
 ### Requirement: A store can be conditional
 
-A store SHALL replace an item already stored under its id unless told otherwise. Told to store only if absent, it SHALL fail when the final name holds a file. Told to store only if unchanged, it SHALL fail when the stat of the final name differs from the one the caller hands in, a missing file included. The stat of an item is the one a listing or a read by id returned, taken before the bytes were read.
+A store SHALL replace an item already stored under its id unless told otherwise. Told to store only if absent, it SHALL fail when the final name holds a regular file. Told to store only if unchanged, it SHALL fail when the stat of the final name differs from the one the caller hands in, a missing file or one that is no regular file included. The stat of an item is the one a listing or a read by id returned, taken before the bytes were read.
 
-The condition SHALL be checked after the bytes are staged, right before the rename, and a refused store SHALL remove its temporary file. The check is not atomic: the format has no lock, so a writer slipping in between the stat and the rename is not seen.
+An id the store mints is new: whatever the mode, the store SHALL stat the final name of a minted id before the rename, and fail with `AlreadyExists` naming it when anything is there, symbolic links followed. The rename of the filesystem group replaces its target and none refuses to, so this probe is what keeps bytes reused from an earlier store from replacing the item it minted.
+
+The condition SHALL be checked after the bytes are staged, right before the rename, and a refused store SHALL remove its temporary file; a removal failing but for an interruption is logged, and the store still fails with its refusal. The check is not atomic: the format has no lock, so a writer slipping in between the stat and the rename is not seen.
 
 #### Scenario: Another writer got in first
 

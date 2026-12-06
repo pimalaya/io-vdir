@@ -10,7 +10,7 @@ An item id and a collection's new name are the strings a caller hands over for a
 
 ### Requirement: An item id stays in its collection
 
-An item id SHALL be refused, before any request is yielded, when it is empty or holds a NUL or a path separator: `/` on every platform, `\` and the drive or stream colon on Windows only, `\` staying a valid character elsewhere. Locate refuses it, and so do get, copy, move and delete, which locate first. Store refuses a supplied id the same way; an id it mints is a UUID and always passes.
+An item id SHALL be refused, before any request is asked, when it is empty or holds a NUL or a path separator: `/` on every platform, `\` and the drive or stream colon on Windows only, `\` staying a valid character elsewhere. Locate refuses it, and so do get, copy, move and delete, which locate first. Store refuses a supplied id the same way; an id it mints is a UUID and always passes.
 
 The item extension is always appended to an id, so what passes can only name an item file of the collection. A leading dot is therefore valid (`..` names the file ...vcf), and so is an id resembling a metadata or temporary file name (`displayname` names the item file displayname.vcf).
 
@@ -18,13 +18,13 @@ The item extension is always appended to an id, so what passes can only name an 
 
 - GIVEN the collections contacts and work under one root, work holding the item bob
 - WHEN the item `../work/bob` is deleted from contacts
-- THEN the delete fails with an invalid id error, no request was yielded and bob is still there
+- THEN the delete fails with an invalid id error, no request was asked and bob is still there
 
 #### Scenario: A stored id pointing outside the collection
 
 - GIVEN a store into contacts with the id `../escaped`
-- WHEN it is resumed for the first time
-- THEN it completes with an invalid id error and nothing was written
+- WHEN it runs
+- THEN it fails with an invalid id error before any request, and nothing was written
 
 ### Requirement: The check refuses no id a listing returns
 
