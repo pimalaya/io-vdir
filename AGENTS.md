@@ -38,7 +38,7 @@ Check the structure yourself against the strict rules (CAIRN.md §8): a discover
 
 - Run every cargo command through the nix devshell: `nix develop --command cargo <...>`.
 - Run `cargo fmt` on the crate after finishing code changes.
-- The crate is unconditionally `no_std`; `std` is gated on the `client` feature, which owns every filesystem call. Coroutines stay I/O-free.
+- The crate is unconditionally `no_std`. Coroutines stay I/O-free: they ask io-free's filesystem requests and are given their randomness before they run. The `client` feature holds the client traits and stays `no_std`; `std` is gated on the `std` feature, whose `VdirClientStd` answers the requests with pimalaya-stream's `FsHost`.
 - The vdir format is specified at vdirsyncer.pimutils.org/en/stable/vdir.html. Cite it when behaviour follows from it.
 - Never adjust production code to fit a test: adjust the test to match correct behaviour.
 - No em dashes in prose, per the Pimalaya guidelines.

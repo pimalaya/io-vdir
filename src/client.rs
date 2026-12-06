@@ -1,34 +1,35 @@
-//! Standard, blocking Vdir client driving any coroutine against
-//! [`std::fs`].
+//! # Vdir client surfaces
 //!
-//! Holds a single filesystem root and exposes one method per common
-//! coroutine. Every method runs its coroutine to completion through
-//! [`VdirClient::run`] by servicing each [`VdirYield`] request via
-//! [`std::fs`].
+//! Two traits and one implementation of them. [`VdirClient`] and
+//! [`VdirClientAsync`] carry the operation surface: implement `run`,
+//! which pumps a coroutine against your filesystem, plus the root and
+//! the random bytes, and inherit every operation. `VdirClientStd` (`std`
+//! feature) is the opinionated blocking implementation, answering every
+//! request with pimalaya-stream's `FsHost`.
+//!
+//! The traits need no `std`: an application answering the filesystem
+//! its own way (an Android storage bridge, an in-memory test double)
+//! builds them with the `client` feature alone.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    string::{String, ToString},
-    vec::Vec,
-};
+use core::{error::Error, future::Future};
 
-use std::{fs, io, time::UNIX_EPOCH};
+use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
 
-use getrandom::fill;
-use log::trace;
+use io_free::{fs::Fs, io::Io};
 use thiserror::Error;
 
 use crate::{
     collection::{VdirCollection, create::*, delete::*, list::*, rename::*, update::*},
-    coroutine::*,
+    coroutine::VdirFsError,
     item::{
-        VdirItem, VdirItemEntry, VdirItemKind, copy::*, delete::*, get::*, list::*, locate::*,
-        r#move::*, read::*, store::*,
+        VdirItem, VdirItemEntry, VdirItemKind, VdirRandom, copy::*, delete::*, get::*, list::*,
+        locate::*, r#move::*, read::*, store::*,
     },
     path::VdirPath,
 };
 
-/// Errors returned by the [`VdirClient`] helpers.
+/// Errors returned by the [`VdirClient`] and [`VdirClientAsync`]
+/// operations.
 #[derive(Debug, Error)]
 pub enum VdirClientError {
     /// A collection create coroutine failed.
@@ -52,7 +53,8 @@ pub enum VdirClientError {
     /// An item get coroutine failed.
     #[error(transparent)]
     VdirItemGet(#[from] VdirItemGetError),
-    /// An item list coroutine failed.
+    /// An item list coroutine failed, or the read of the items it
+    /// listed.
     #[error(transparent)]
     VdirItemList(#[from] VdirItemListError),
     /// An item read coroutine failed.
@@ -70,525 +72,400 @@ pub enum VdirClientError {
     /// An item delete coroutine failed.
     #[error(transparent)]
     VdirItemDelete(#[from] VdirItemDeleteError),
-    /// A filesystem operation failed while servicing a coroutine
-    /// request.
+    /// A coroutine of the caller's own failed on a filesystem request.
     #[error(transparent)]
-    Io(#[from] io::Error),
-    /// A file a coroutine asked for could not be read.
-    #[error("Failed to read file {path}: {err}")]
-    FileRead {
-        /// Path of the file.
-        path: VdirPath,
-        /// Error the read failed with.
-        err: io::Error,
-    },
-    /// The system entropy source failed while minting a new item id.
-    #[error("Failed to gather randomness for new item id: {0}")]
-    Random(getrandom::Error),
+    Fs(#[from] VdirFsError),
+    /// The random bytes of a new file name could not be drawn.
+    #[error("Failed to gather randomness for new file names: {0}")]
+    Random(Box<dyn Error + Send + Sync>),
+    /// The implementation's own means of answering requests failed.
+    #[error(transparent)]
+    Transport(Box<dyn Error + Send + Sync>),
 }
 
-/// Std-blocking Vdir client wrapping a filesystem root.
+/// Emits the [`VdirClient`] and [`VdirClientAsync`] operation surfaces
+/// from a single list of delegations.
+///
+/// Both traits carry the same one-line bodies, differing only in whether
+/// they hand back a value or a future. Writing them twice is how two
+/// implementations of one thing drift apart, so the list is written once
+/// and expanded twice.
+///
+/// The invocation opens with `|root|`, the name its coroutine expressions
+/// give the root: each generated body binds it to a clone of
+/// `self.root()` first, hygiene keeping the expressions from naming
+/// `self` themselves. An operation that may write a file of its
+/// own is marked `[random]` after its output type, which binds that name
+/// to the bytes `self.random()` draws, a failed draw failing the
+/// operation before it runs.
+macro_rules! vdir_client_methods {
+    (
+        |$root:ident|
+        $(
+            $(#[$meta:meta])*
+            fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $out:ty $([$random:ident])? {
+                $coroutine:expr
+            }
+        )*
+    ) => {
+        /// Blocking Vdir operation surface: implement [`run`], [`root`]
+        /// and [`random`], and inherit every operation.
+        ///
+        /// `VdirClientStd` (`std` feature) implements it over
+        /// pimalaya-stream's `FsHost`; a caller whose filesystem is its
+        /// own (a JNI storage bridge, an in-memory test double)
+        /// implements the same three methods and gets the rest.
+        ///
+        /// The operations are coroutines over io-free's [`Fs`]
+        /// vocabulary, collections listed under the root [`root`] gives
+        /// and, for an operation that may write a file of its own,
+        /// with the bytes [`random`] draws.
+        ///
+        /// [`run`] takes any future, as io-free pumps them: a coroutine of
+        /// another vocabulary, or a future that is no coroutine at all,
+        /// compiles and panics at its first resume. The operations below
+        /// run over [`Fs`] only.
+        ///
+        /// The trait is not dyn-compatible, because [`run`] is generic.
+        ///
+        /// [`run`]: Self::run
+        /// [`root`]: Self::root
+        /// [`random`]: Self::random
+        pub trait VdirClient {
+            /// Runs a coroutine to completion, answering its filesystem
+            /// requests.
+            fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, VdirClientError>
+            where
+                F: Future<Output = Result<T, E>>,
+                VdirClientError: From<E>;
+
+            /// The root the collections are listed under.
+            fn root(&self) -> &VdirPath;
+
+            /// Draws the random bytes of the next file names.
+            ///
+            /// Each call must give fresh bytes: an operation given the
+            /// bytes of an earlier one names the files of that one, and
+            /// fails, a store minting its id finding the item minted
+            /// first and a write finding a temporary file still there.
+            fn random(&mut self) -> Result<VdirRandom, VdirClientError>;
+
+            $(
+                $(#[$meta])*
+                fn $name(&mut self, $($arg: $ty),*) -> Result<$out, VdirClientError> {
+                    #[allow(unused_variables)]
+                    let $root = self.root().clone();
+                    $(let $random = self.random()?;)?
+                    self.run($coroutine)
+                }
+            )*
+        }
+
+        /// Async Vdir operation surface: implement [`run`], [`root`] and
+        /// [`random`], and inherit every operation.
+        ///
+        /// The twin of [`VdirClient`] for a caller whose filesystem
+        /// answers asynchronously; the same coroutines run, only `run`
+        /// awaits instead of blocking. [`run`] takes any future, and
+        /// panics at its first resume on one of another vocabulary.
+        ///
+        /// The `Send` bounds keep every operation spawnable: a plain
+        /// `async fn` in a trait cannot promise that the future it returns
+        /// is `Send`, so the return types are spelled out as
+        /// `impl Future<..> + Send`, with `Send` as a supertrait so
+        /// `&mut Self` carries through. [`VdirClient`] carries no such
+        /// bound: a blocking call returns a value, and requiring `Send`
+        /// there would exclude a client built on a thread-affine handle.
+        ///
+        /// [`run`]: Self::run
+        /// [`root`]: Self::root
+        /// [`random`]: Self::random
+        pub trait VdirClientAsync: Send {
+            /// Runs a coroutine to completion, answering its filesystem
+            /// requests.
+            fn run<F, T, E>(
+                &mut self,
+                coroutine: F,
+            ) -> impl Future<Output = Result<T, VdirClientError>> + Send
+            where
+                F: Future<Output = Result<T, E>> + Send,
+                T: Send,
+                E: Send,
+                VdirClientError: From<E>;
+
+            /// The root the collections are listed under.
+            fn root(&self) -> &VdirPath;
+
+            /// Draws the random bytes of the next file names.
+            ///
+            /// Each call must give fresh bytes: an operation given the
+            /// bytes of an earlier one names the files of that one, and
+            /// fails, a store minting its id finding the item minted
+            /// first and a write finding a temporary file still there.
+            fn random(&mut self) -> Result<VdirRandom, VdirClientError>;
+
+            $(
+                $(#[$meta])*
+                fn $name(
+                    &mut self,
+                    $($arg: $ty),*
+                ) -> impl Future<Output = Result<$out, VdirClientError>> + Send {
+                    #[allow(unused_variables)]
+                    let $root = self.root().clone();
+                    $(let $random = self.random();)?
+                    async move {
+                        $(let $random = $random?;)?
+                        self.run($coroutine).await
+                    }
+                }
+            )*
+        }
+    };
+}
+
+/// The vocabulary token every client operation runs with.
+pub const IO: Io<Fs> = Io::new();
+
+vdir_client_methods! {
+    |root|
+
+    /// Creates the directory of `collection` and writes its metadata
+    /// files.
+    fn collection_create(collection: &VdirCollection) -> () [random] {
+        vdir_collection_create(IO, collection, &random)
+    }
+
+    /// Removes the collection at `path` with everything inside.
+    fn collection_delete(path: &VdirPath) -> () {
+        vdir_collection_delete(IO, path)
+    }
+
+    /// Lists every collection directly under the root, metadata loaded.
+    fn collection_list() -> BTreeSet<VdirCollection> {
+        vdir_collection_list(IO, &root)
+    }
+
+    /// Renames the collection at `path` to `name`, keeping its parent.
+    fn collection_rename(path: &VdirPath, name: &str) -> () {
+        vdir_collection_rename(IO, path, name)
+    }
+
+    /// Writes the metadata of `collection` as a desired state.
+    fn collection_update(collection: &VdirCollection) -> () [random] {
+        vdir_collection_update(IO, collection, &random)
+    }
+
+    /// Finds the file of the item `id` inside `collection`.
+    fn item_locate(collection: &VdirPath, id: &str) -> VdirItemLocateOutput {
+        vdir_item_locate(IO, collection, id)
+    }
+
+    /// Locates the item `id` in `collection` and reads it.
+    fn item_get(collection: &VdirPath, id: &str) -> VdirItem {
+        vdir_item_get(IO, collection, id)
+    }
+
+    /// Names every `.vcf` and `.ics` item of `collection` with its stat,
+    /// bytes left unread.
+    fn item_list(collection: &VdirPath) -> BTreeSet<VdirItemEntry> {
+        vdir_item_list(IO, collection)
+    }
+
+    /// Lists then reads every item of `collection`: one item that cannot
+    /// be read fails the listing, a vanished one is left out.
+    fn item_list_read(collection: &VdirPath) -> BTreeSet<VdirItem> {
+        vdir_item_list_read(IO, collection)
+    }
+
+    /// Lists then reads every item of `collection`, returning the items
+    /// that can be read beside the entries that cannot, with the error
+    /// each read failed with.
+    fn item_list_read_readable(collection: &VdirPath) -> VdirItemReadOutput {
+        vdir_item_list_read_readable(IO, collection)
+    }
+
+    /// Reads the bytes of `entries`: an entry that cannot be read fails
+    /// the batch, one whose file is gone since the listing is left out.
+    fn item_read(entries: &[VdirItemEntry]) -> BTreeSet<VdirItem> {
+        vdir_item_read(IO, entries)
+    }
+
+    /// Reads the bytes of `entries`, returning the items beside the
+    /// entries that cannot be read, with the error each read failed
+    /// with.
+    fn item_read_readable(entries: &[VdirItemEntry]) -> VdirItemReadOutput {
+        vdir_item_read_readable(IO, entries)
+    }
+
+    /// Writes `contents` as an item of `kind` under `collection`, as
+    /// `mode` says, minting a UUIDv4 id when `id` is `None`.
+    fn item_store(
+        collection: &VdirPath,
+        id: Option<&str>,
+        kind: VdirItemKind,
+        contents: Vec<u8>,
+        mode: VdirItemStoreMode,
+    ) -> VdirItemStoreOutput [random] {
+        vdir_item_store(IO, collection, id, kind, contents, mode, &random)
+    }
+
+    /// Copies the item `id` from `source` into `target`.
+    fn item_copy(source: &VdirPath, target: &VdirPath, id: &str) -> () [random] {
+        vdir_item_copy(IO, source, target, id, &random)
+    }
+
+    /// Moves the item `id` from `source` into `target`.
+    fn item_move(source: &VdirPath, target: &VdirPath, id: &str) -> () {
+        vdir_item_move(IO, source, target, id)
+    }
+
+    /// Removes the item `id` from `collection`.
+    fn item_delete(collection: &VdirPath, id: &str) -> () {
+        vdir_item_delete(IO, collection, id)
+    }
+}
+
+/// Std-blocking Vdir client: a root, every request answered with
+/// pimalaya-stream's [`FsHost`], random bytes drawn from the system
+/// entropy source.
+///
+/// [`FsHost`]: pimalaya_stream::fs::FsHost
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 #[derive(Debug)]
-pub struct VdirClient {
-    root: VdirPath,
+pub struct VdirClientStd {
+    /// The root the collections are listed under.
+    pub root: VdirPath,
+    host: pimalaya_stream::fs::FsHost,
 }
 
-impl VdirClient {
+#[cfg(feature = "std")]
+impl VdirClientStd {
     /// Builds a client rooted at `root`. No filesystem check is
     /// performed at construction time.
     pub fn new(root: impl Into<VdirPath>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            host: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl VdirClient for VdirClientStd {
+    fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, VdirClientError>
+    where
+        F: Future<Output = Result<T, E>>,
+        VdirClientError: From<E>,
+    {
+        use core::pin::pin;
+
+        use io_free::{
+            buffer::ReadBuffer,
+            pump::{Pump, PumpState},
+        };
+
+        let coroutine = pin!(coroutine);
+        let mut buffer = ReadBuffer::new(1, 1);
+        let mut pump = Pump::<Fs, _, _>::new(coroutine, &mut buffer);
+
+        let output = loop {
+            match pump.resume() {
+                PumpState::Complete(output) => break output,
+                PumpState::Yielded { request, answer } => self.host.answer(request, answer),
+            }
+        };
+
+        Ok(output?)
     }
 
-    /// Returns the filesystem root this client operates on.
-    pub fn root(&self) -> &VdirPath {
+    fn root(&self) -> &VdirPath {
         &self.root
     }
 
-    /// Drives any standard-shape coroutine (`Yield = VdirYield`,
-    /// `Return = Result<Output, Error>`) against the local filesystem
-    /// until it terminates.
-    ///
-    /// A file that cannot be read fails the run:
-    /// [`Self::read_readable_items`] is the tolerant path.
-    pub fn run<C, T, E>(&self, coroutine: C) -> Result<T, VdirClientError>
-    where
-        C: VdirCoroutine<Yield = VdirYield, Return = Result<T, E>>,
-        VdirClientError: From<E>,
-    {
-        self.run_reading(coroutine, None)
+    fn random(&mut self) -> Result<VdirRandom, VdirClientError> {
+        VdirRandom::draw().map_err(|err| VdirClientError::Random(Box::new(err)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use io_free::fs::{FsError, FsKind};
+
+    use crate::{
+        client::*,
+        coroutine::script::{Ask, Reply, host, random},
+    };
+
+    /// A client of its own, answering every change done, every directory
+    /// empty and every path but alice's item missing, counting the random
+    /// bytes it drew.
+    struct Own {
+        root: VdirPath,
+        drawn: u32,
+        asks: Vec<Ask>,
     }
 
-    /// Runs `coroutine`. With `unread`, a file that cannot be read is
-    /// left out of the reply and recorded there with its error.
-    fn run_reading<C, T, E>(
-        &self,
-        mut coroutine: C,
-        mut unread: Option<&mut BTreeMap<VdirPath, io::Error>>,
-    ) -> Result<T, VdirClientError>
-    where
-        C: VdirCoroutine<Yield = VdirYield, Return = Result<T, E>>,
-        VdirClientError: From<E>,
-    {
-        let mut arg: Option<VdirReply> = None;
+    impl VdirClient for Own {
+        fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, VdirClientError>
+        where
+            F: Future<Output = Result<T, E>>,
+            VdirClientError: From<E>,
+        {
+            let run = host(coroutine, |ask| match ask {
+                Ask::DirRead(_) => Reply::Entries(Vec::new()),
+                Ask::Meta(path) if path.ends_with("/alice.vcf") => Reply::Kind(FsKind::File),
+                Ask::Meta(_) => Reply::Fail(FsError::NotFound),
+                _ => Reply::Done,
+            });
+            self.asks.extend(run.asks);
+            Ok(run.output?)
+        }
 
-        loop {
-            match coroutine.resume(arg.take()) {
-                VdirCoroutineState::Complete(Ok(out)) => return Ok(out),
-                VdirCoroutineState::Complete(Err(err)) => return Err(err.into()),
-                VdirCoroutineState::Yielded(VdirYield::WantsRandom { len }) => {
-                    let mut bytes = vec![0u8; len];
-                    fill(&mut bytes).map_err(VdirClientError::Random)?;
-                    arg = Some(VdirReply::Random(bytes));
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsFileExists(paths)) => {
-                    arg = Some(VdirReply::FileExists(file_exists(paths)));
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsDirExists(paths)) => {
-                    arg = Some(VdirReply::DirExists(dir_exists(paths)));
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsDirRead(paths)) => {
-                    arg = Some(VdirReply::DirRead(read_dirs(paths)?));
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsFileMeta(paths)) => {
-                    arg = Some(VdirReply::FileMeta(file_metas(paths)));
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsFileRead(paths)) => {
-                    let contents = read_files(paths, unread.as_deref_mut())?;
-                    arg = Some(VdirReply::FileRead(contents));
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsFileCreate(files)) => {
-                    write_files(files)?;
-                    arg = Some(VdirReply::FileCreate);
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsDirCreate(paths)) => {
-                    create_dirs(paths)?;
-                    arg = Some(VdirReply::DirCreate);
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsDirRemove(paths)) => {
-                    remove_dirs(paths)?;
-                    arg = Some(VdirReply::DirRemove);
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsFileRemove(paths)) => {
-                    remove_files(paths)?;
-                    arg = Some(VdirReply::FileRemove);
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsRename(pairs)) => {
-                    rename_paths(pairs)?;
-                    arg = Some(VdirReply::Rename);
-                }
-                VdirCoroutineState::Yielded(VdirYield::WantsCopy(pairs)) => {
-                    copy_paths(pairs)?;
-                    arg = Some(VdirReply::Copy);
-                }
-            }
+        fn root(&self) -> &VdirPath {
+            &self.root
+        }
+
+        fn random(&mut self) -> Result<VdirRandom, VdirClientError> {
+            self.drawn += 1;
+            Ok(random())
         }
     }
 
-    /// Runs [`VdirCollectionCreate`]: creates the collection directory and
-    /// writes its metadata files when present.
-    pub fn create_collection(&self, collection: VdirCollection) -> Result<(), VdirClientError> {
-        self.run(VdirCollectionCreate::new(
-            collection,
-            VdirCollectionCreateOptions::default(),
-        ))
-    }
-
-    /// Runs [`VdirCollectionDelete`]: recursively removes the collection
-    /// rooted at `path`.
-    pub fn delete_collection(&self, path: impl Into<VdirPath>) -> Result<(), VdirClientError> {
-        self.run(VdirCollectionDelete::new(
-            path,
-            VdirCollectionDeleteOptions::default(),
-        ))
-    }
-
-    /// Runs [`VdirCollectionList`]: enumerates every collection directly
-    /// under [`self.root`](Self::root).
-    pub fn list_collections(&self) -> Result<BTreeSet<VdirCollection>, VdirClientError> {
-        self.run(VdirCollectionList::new(
-            self.root.clone(),
-            VdirCollectionListOptions::default(),
-        ))
-    }
-
-    /// Runs [`VdirCollectionRename`]: renames the collection at `path` to
-    /// `name` (keeping the same parent directory).
-    pub fn rename_collection(
-        &self,
-        path: impl Into<VdirPath>,
-        name: impl ToString,
-    ) -> Result<(), VdirClientError> {
-        self.run(VdirCollectionRename::new(
-            path,
-            name,
-            VdirCollectionRenameOptions::default(),
-        ))
-    }
-
-    /// Runs [`VdirCollectionUpdate`]: atomically rewrites the metadata of
-    /// `collection`.
-    pub fn update_collection(&self, collection: VdirCollection) -> Result<(), VdirClientError> {
-        self.run(VdirCollectionUpdate::new(
-            collection,
-            VdirCollectionUpdateOptions::default(),
-        ))
-    }
-
-    /// Runs [`VdirItemLocate`]: finds the on-disk path of item `id` inside
-    /// `collection`.
-    pub fn locate_item(
-        &self,
-        collection: impl Into<VdirPath>,
-        id: impl ToString,
-    ) -> Result<(VdirPath, VdirItemKind), VdirClientError> {
-        let VdirItemLocateOutput { path, kind } = self.run(VdirItemLocate::new(
-            collection,
-            id,
-            VdirItemLocateOptions::default(),
-        ))?;
-        Ok((path, kind))
-    }
-
-    /// Runs [`VdirItemGet`]: locates item `id` in `collection` and reads
-    /// its contents from disk.
-    pub fn get_item(
-        &self,
-        collection: impl Into<VdirPath>,
-        id: impl ToString,
-    ) -> Result<VdirItem, VdirClientError> {
-        self.run(VdirItemGet::new(
-            collection,
-            id,
-            VdirItemGetOptions::default(),
-        ))
-    }
-
-    /// Runs [`VdirItemList`] then [`VdirItemRead`]: returns every
-    /// `.vcf`/`.ics` item of `collection`, contents included.
-    ///
-    /// The whole collection is loaded at once, and one item that
-    /// cannot be read fails the listing: see [`Self::read_items`].
-    pub fn list_items(
-        &self,
-        collection: impl Into<VdirPath>,
-    ) -> Result<BTreeSet<VdirItem>, VdirClientError> {
-        let entries = self.list_item_entries(collection)?;
-        self.read_items(entries)
-    }
-
-    /// Runs [`VdirItemList`] then [`VdirItemRead`]: returns the items
-    /// of `collection` that can be read, beside the entries that
-    /// cannot with the error each read failed with.
-    pub fn list_readable_items(
-        &self,
-        collection: impl Into<VdirPath>,
-    ) -> Result<(BTreeSet<VdirItem>, BTreeMap<VdirItemEntry, io::Error>), VdirClientError> {
-        let entries = self.list_item_entries(collection)?;
-        self.read_readable_items(entries)
-    }
-
-    /// Runs [`VdirItemList`]: names every `.vcf`/`.ics` item of
-    /// `collection` with its stat, bytes left unread.
-    pub fn list_item_entries(
-        &self,
-        collection: impl Into<VdirPath>,
-    ) -> Result<BTreeSet<VdirItemEntry>, VdirClientError> {
-        self.run(VdirItemList::new(
-            collection,
-            VdirItemListOptions::default(),
-        ))
-    }
-
-    /// Runs [`VdirItemRead`]: reads the bytes of `entries` in one
-    /// batch.
-    ///
-    /// An entry that cannot be read fails the batch, so a caller
-    /// never takes it for a deleted item. An entry whose file is gone
-    /// since the listing is the exception, and is left out.
-    pub fn read_items(
-        &self,
-        entries: impl IntoIterator<Item = VdirItemEntry>,
-    ) -> Result<BTreeSet<VdirItem>, VdirClientError> {
-        let (items, unreadable) = self.read_readable_items(entries)?;
-
-        for (entry, err) in unreadable {
-            if err.kind() != io::ErrorKind::NotFound {
-                let path = entry.path;
-                return Err(VdirClientError::FileRead { path, err });
-            }
-
-            trace!("skip vanished item {}", entry.path);
-        }
-
-        Ok(items)
-    }
-
-    /// Runs [`VdirItemRead`]: reads the bytes of `entries` in one
-    /// batch, returning the items beside the entries that cannot be
-    /// read with the error each read failed with.
-    pub fn read_readable_items(
-        &self,
-        entries: impl IntoIterator<Item = VdirItemEntry>,
-    ) -> Result<(BTreeSet<VdirItem>, BTreeMap<VdirItemEntry, io::Error>), VdirClientError> {
-        let mut unread = BTreeMap::new();
-        let coroutine = VdirItemRead::new(entries, VdirItemReadOptions::default());
-        let out = self.run_reading(coroutine, Some(&mut unread))?;
-
-        let mut unreadable = BTreeMap::new();
-
-        for entry in out.unreadable {
-            let err = unread.remove(&entry.path);
-            let err = err.unwrap_or_else(|| io::ErrorKind::Other.into());
-            unreadable.insert(entry, err);
-        }
-
-        Ok((out.items, unreadable))
-    }
-
-    /// Runs [`VdirItemStore`]: writes `contents` as a new (or updated) item
-    /// under `collection`. Returns the (possibly generated) id and
-    /// final on-disk path.
-    ///
-    /// When `id` is `None`, a fresh UUIDv4 is generated from the system
-    /// entropy source. An existing item is replaced: pass a
-    /// [`VdirItemStore`] built with another [`VdirItemStoreMode`] to
-    /// [`Self::run`] for a conditional store.
-    pub fn store_item(
-        &self,
-        collection: impl Into<VdirPath>,
-        id: Option<String>,
-        kind: VdirItemKind,
-        contents: Vec<u8>,
-    ) -> Result<(String, VdirPath), VdirClientError> {
-        let VdirItemStoreOutput { id, path } = self.run(VdirItemStore::new(
-            collection,
-            id,
-            kind,
-            contents,
-            VdirItemStoreOptions::default(),
-        ))?;
-        Ok((id, path))
-    }
-
-    /// Runs [`VdirItemCopy`]: copies item `id` from `source` into `target`.
-    pub fn copy_item(
-        &self,
-        source: impl Into<VdirPath>,
-        target: impl Into<VdirPath>,
-        id: impl ToString,
-    ) -> Result<(), VdirClientError> {
-        self.run(VdirItemCopy::new(
-            source,
-            target,
-            id,
-            VdirItemCopyOptions::default(),
-        ))
-    }
-
-    /// Runs [`VdirItemMove`]: moves item `id` from `source` into `target`.
-    pub fn move_item(
-        &self,
-        source: impl Into<VdirPath>,
-        target: impl Into<VdirPath>,
-        id: impl ToString,
-    ) -> Result<(), VdirClientError> {
-        self.run(VdirItemMove::new(
-            source,
-            target,
-            id,
-            VdirItemMoveOptions::default(),
-        ))
-    }
-
-    /// Runs [`VdirItemDelete`]: removes item `id` from `collection`.
-    pub fn delete_item(
-        &self,
-        collection: impl Into<VdirPath>,
-        id: impl ToString,
-    ) -> Result<(), VdirClientError> {
-        self.run(VdirItemDelete::new(
-            collection,
-            id,
-            VdirItemDeleteOptions::default(),
-        ))
-    }
-}
-
-fn normalize_path(path: std::path::PathBuf) -> VdirPath {
-    let s = path.to_string_lossy().into_owned();
-    #[cfg(windows)]
-    let s = s.replace('\\', "/");
-    VdirPath::new(s)
-}
-
-fn create_dirs(paths: BTreeSet<VdirPath>) -> Result<(), io::Error> {
-    for path in paths {
-        trace!("create_dir_all {path}");
-        fs::create_dir_all(path.as_str())?;
-    }
-    Ok(())
-}
-
-fn remove_dirs(paths: BTreeSet<VdirPath>) -> Result<(), io::Error> {
-    for path in paths {
-        trace!("remove_dir_all {path}");
-        fs::remove_dir_all(path.as_str())?;
-    }
-    Ok(())
-}
-
-fn remove_files(paths: BTreeSet<VdirPath>) -> Result<(), io::Error> {
-    for path in paths {
-        trace!("remove_file {path}");
-
-        // NOTE: removal is idempotent. A coroutine asks for the state it
-        // wants, and "this file should not exist" is already true when the
-        // file was never written, which is the common case for a collection
-        // that never carried a description.
-        match fs::remove_file(path.as_str()) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            result => result?,
-        }
-    }
-    Ok(())
-}
-
-fn write_files(files: BTreeMap<VdirPath, Vec<u8>>) -> Result<(), io::Error> {
-    for (path, contents) in files {
-        trace!("write {path} ({} bytes)", contents.len());
-
-        if let Some(parent) = std::path::Path::new(path.as_str()).parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path.as_str(), &contents)?;
-    }
-    Ok(())
-}
-
-fn read_dirs(
-    paths: BTreeSet<VdirPath>,
-) -> Result<BTreeMap<VdirPath, BTreeSet<VdirPath>>, io::Error> {
-    let mut entries = BTreeMap::new();
-
-    for path in paths {
-        trace!("read_dir {path}");
-
-        let mut names = BTreeSet::new();
-        match fs::read_dir(path.as_str()) {
-            Ok(iter) => {
-                for entry in iter {
-                    let entry = entry?;
-                    names.insert(normalize_path(entry.path()));
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-
-        entries.insert(path, names);
-    }
-
-    Ok(entries)
-}
-
-fn read_files(
-    paths: BTreeSet<VdirPath>,
-    mut unread: Option<&mut BTreeMap<VdirPath, io::Error>>,
-) -> Result<BTreeMap<VdirPath, Vec<u8>>, VdirClientError> {
-    let mut contents = BTreeMap::new();
-
-    for path in paths {
-        trace!("read_file {path}");
-
-        match (fs::read(path.as_str()), &mut unread) {
-            (Ok(bytes), _) => {
-                contents.insert(path, bytes);
-            }
-            (Err(err), Some(unread)) => {
-                trace!("read_file {path} failed: {err}");
-                unread.insert(path, err);
-            }
-            (Err(err), None) => return Err(VdirClientError::FileRead { path, err }),
-        }
-    }
-
-    Ok(contents)
-}
-
-fn file_metas(paths: BTreeSet<VdirPath>) -> BTreeMap<VdirPath, VdirFileMeta> {
-    let mut out = BTreeMap::new();
-
-    for path in paths {
-        let meta = match fs::metadata(path.as_str()) {
-            Ok(meta) if meta.is_file() => meta,
-            _ => {
-                trace!("file_meta {path}: not a file");
-                continue;
-            }
+    #[test]
+    fn only_an_operation_writing_a_file_of_its_own_draws_random_bytes() {
+        let mut client = Own {
+            root: VdirPath::from("root"),
+            drawn: 0,
+            asks: Vec::new(),
         };
 
-        let mtime = meta.modified().map(|time| time.duration_since(UNIX_EPOCH));
-        let (mtime_secs, mtime_nanos) = match mtime {
-            Ok(Ok(mtime)) => (mtime.as_secs() as i64, mtime.subsec_nanos()),
-            _ => (0, 0),
-        };
+        assert!(client.collection_list().unwrap().is_empty());
+        assert_eq!(client.asks, [Ask::dir_read("root")]);
 
-        #[cfg(unix)]
-        let inode = std::os::unix::fs::MetadataExt::ino(&meta);
-        #[cfg(not(unix))]
-        let inode = 0;
+        let contacts = VdirPath::from("root/contacts");
+        let work = VdirPath::from("root/work");
+        client.item_move(&contacts, &work, "alice").unwrap();
+        client.item_delete(&work, "alice").unwrap();
+        client.collection_rename(&work, "office").unwrap();
+        client.collection_delete(&work).unwrap();
+        assert_eq!(client.drawn, 0);
 
-        let meta = VdirFileMeta {
-            size: meta.len(),
-            mtime_secs,
-            mtime_nanos,
-            inode,
-        };
+        let kind = VdirItemKind::Vcard;
+        let mode = VdirItemStoreMode::Replace;
+        let out = client.item_store(&contacts, None, kind, Vec::new(), mode);
+        assert_eq!(out.unwrap().id, "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd");
+        assert_eq!(client.drawn, 1);
 
-        trace!("file_meta {path}: {meta:?}");
-        out.insert(path, meta);
+        client.item_copy(&contacts, &work, "alice").unwrap();
+        assert_eq!(client.drawn, 2);
+
+        let mut collection = VdirCollection::from_path(contacts.clone());
+        collection.display_name = Some("Contacts".into());
+        client.collection_create(&collection).unwrap();
+        client.collection_update(&collection).unwrap();
+        assert_eq!(client.drawn, 4);
     }
-
-    out
-}
-
-fn rename_paths(pairs: Vec<(VdirPath, VdirPath)>) -> Result<(), io::Error> {
-    for (from, to) in pairs {
-        trace!("rename {from} -> {to}");
-        fs::rename(from.as_str(), to.as_str())?;
-    }
-    Ok(())
-}
-
-fn copy_paths(pairs: Vec<(VdirPath, VdirPath)>) -> Result<(), io::Error> {
-    for (from, to) in pairs {
-        trace!("copy {from} -> {to}");
-        fs::copy(from.as_str(), to.as_str())?;
-    }
-    Ok(())
-}
-
-fn file_exists(paths: BTreeSet<VdirPath>) -> BTreeMap<VdirPath, bool> {
-    let mut out = BTreeMap::new();
-    for path in paths {
-        let exists = fs::metadata(path.as_str())
-            .map(|m| m.is_file())
-            .unwrap_or(false);
-        trace!("file_exists {path}: {exists}");
-        out.insert(path, exists);
-    }
-    out
-}
-
-fn dir_exists(paths: BTreeSet<VdirPath>) -> BTreeMap<VdirPath, bool> {
-    let mut out = BTreeMap::new();
-    for path in paths {
-        let exists = fs::metadata(path.as_str())
-            .map(|m| m.is_dir())
-            .unwrap_or(false);
-        trace!("dir_exists {path}: {exists}");
-        out.insert(path, exists);
-    }
-    out
 }

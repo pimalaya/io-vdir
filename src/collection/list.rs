@@ -1,383 +1,241 @@
 //! I/O-free coroutine listing every Vdir collection directly under a
 //! root directory.
 //!
-//! A collection is any subdirectory of the root; existing
-//! `displayname`, `description` and `color` marker files are loaded to
-//! populate the corresponding optional fields.
+//! A collection is any subdirectory of the root whose name does not
+//! start with a dot; existing `displayname`, `description` and `color`
+//! marker files are loaded to populate the corresponding optional
+//! fields.
 //!
 //! # Example
 //!
 //! ```rust,no_run
-//! use std::{collections::{BTreeMap, BTreeSet}, fs};
+//! use io_vdir::client::{VdirClient, VdirClientStd};
 //!
-//! use io_vdir::{collection::list::*, coroutine::*, path::VdirPath};
-//!
-//! let opts = VdirCollectionListOptions::default();
-//! let mut coroutine = VdirCollectionList::new("/tmp/vdir", opts);
-//! let mut arg = None;
-//!
-//! let collections = loop {
-//!     match coroutine.resume(arg.take()) {
-//!         VdirCoroutineState::Yielded(VdirYield::WantsDirRead(paths)) => {
-//!             let mut out = BTreeMap::new();
-//!             for path in paths {
-//!                 let mut names = BTreeSet::new();
-//!                 if let Ok(rd) = fs::read_dir(path.as_str()) {
-//!                     for entry in rd.flatten() {
-//!                         names.insert(VdirPath::new(entry.path().to_string_lossy()));
-//!                     }
-//!                 }
-//!                 out.insert(path, names);
-//!             }
-//!             arg = Some(VdirReply::DirRead(out));
-//!         }
-//!         VdirCoroutineState::Yielded(VdirYield::WantsDirExists(paths)) => {
-//!             let map = paths
-//!                 .into_iter()
-//!                 .map(|p| {
-//!                     let ok = fs::metadata(p.as_str()).map(|m| m.is_dir()).unwrap_or(false);
-//!                     (p, ok)
-//!                 })
-//!                 .collect();
-//!             arg = Some(VdirReply::DirExists(map));
-//!         }
-//!         VdirCoroutineState::Yielded(VdirYield::WantsFileExists(paths)) => {
-//!             let map = paths
-//!                 .into_iter()
-//!                 .map(|p| {
-//!                     let ok = fs::metadata(p.as_str()).map(|m| m.is_file()).unwrap_or(false);
-//!                     (p, ok)
-//!                 })
-//!                 .collect();
-//!             arg = Some(VdirReply::FileExists(map));
-//!         }
-//!         VdirCoroutineState::Yielded(VdirYield::WantsFileRead(paths)) => {
-//!             let map = paths
-//!                 .into_iter()
-//!                 .map(|p| {
-//!                     let bytes = fs::read(p.as_str()).unwrap_or_default();
-//!                     (p, bytes)
-//!                 })
-//!                 .collect();
-//!             arg = Some(VdirReply::FileRead(map));
-//!         }
-//!         VdirCoroutineState::Complete(Ok(collections)) => break collections,
-//!         VdirCoroutineState::Complete(Err(err)) => panic!("{err}"),
-//!         state => panic!("unexpected state {state:?}"),
-//!     }
-//! };
+//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! let collections = client.collection_list().unwrap();
 //!
 //! println!("found {} collections", collections.len());
 //! ```
 
-use core::{fmt, mem};
-
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     string::{String, ToString},
 };
 
+use io_free::{
+    fs::{FsError, FsKind},
+    io::Io,
+};
 use log::trace;
 use thiserror::Error;
 
 use crate::{
     collection::{COLOR, DESCRIPTION, DISPLAYNAME, VdirCollection},
-    coroutine::*,
+    coroutine::{VdirFsError, VdirIo, at, dir_entries, is_file},
     path::VdirPath,
 };
 
-/// Failure causes during a [`VdirCollectionList`] step.
+/// Failure causes of [`vdir_collection_list`].
 #[derive(Clone, Debug, Error)]
 pub enum VdirCollectionListError {
-    /// The driver fed back a reply that does not match the pending
-    /// request.
-    #[error("Vdir collection list failed: unexpected arg {0:?}")]
-    UnexpectedArg(Option<VdirReply>),
+    /// The root could not be listed, or a metadata file read.
+    #[error(transparent)]
+    Fs(#[from] VdirFsError),
+
+    /// Something else than a directory is at the root.
+    #[error("Vdir collection list failed: root {0} is no directory")]
+    NotDir(VdirPath),
 }
 
-/// Options for [`VdirCollectionList::new`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct VdirCollectionListOptions {}
+/// Lists every collection directly under `root`, metadata loaded.
+///
+/// A missing root lists nothing, and anything else than a directory
+/// there, symbolic links followed, fails with
+/// [`VdirCollectionListError::NotDir`]. An entry is a collection when it
+/// is a directory, symbolic links followed, and its name does not start
+/// with a dot. A metadata file is read when it is a regular file: a
+/// missing one, or anything else under its name, gives no value, and so
+/// does one holding only white space; one that cannot be read fails the
+/// listing naming it.
+pub async fn vdir_collection_list<V: VdirIo>(
+    io: Io<V>,
+    root: &VdirPath,
+) -> Result<BTreeSet<VdirCollection>, VdirCollectionListError> {
+    let Some(entries) = dir_entries(io, root).await? else {
+        return Err(VdirCollectionListError::NotDir(root.clone()));
+    };
 
-/// Lists every Vdir collection directly under a root directory.
-#[derive(Debug)]
-pub struct VdirCollectionList {
-    state: State,
-    #[allow(dead_code)]
-    opts: VdirCollectionListOptions,
-}
+    let mut paths = BTreeSet::new();
 
-impl VdirCollectionList {
-    /// Creates a new coroutine that will list collections inside
-    /// `root`.
-    pub fn new(root: impl Into<VdirPath>, opts: VdirCollectionListOptions) -> Self {
-        Self {
-            opts,
-            state: State::Start(root.into()),
+    for entry in entries {
+        if entry.name.starts_with('.') || entry.kind != FsKind::Dir {
+            continue;
         }
+
+        paths.insert(root.join(&entry.name));
     }
+
+    let mut collections = BTreeSet::new();
+
+    for path in paths {
+        let display_name = meta_read(io, &path.join(DISPLAYNAME)).await?;
+        let description = meta_read(io, &path.join(DESCRIPTION)).await?;
+        let color = meta_read(io, &path.join(COLOR)).await?;
+
+        collections.insert(VdirCollection {
+            path,
+            display_name,
+            description,
+            color,
+        });
+    }
+
+    trace!("found {} collections", collections.len());
+    Ok(collections)
 }
 
-impl VdirCoroutine for VdirCollectionList {
-    type Yield = VdirYield;
-    type Return = Result<BTreeSet<VdirCollection>, VdirCollectionListError>;
-
-    fn resume(&mut self, arg: Option<VdirReply>) -> VdirCoroutineState<Self::Yield, Self::Return> {
-        match (&mut self.state, arg) {
-            (State::Start(root), None) => {
-                let paths = BTreeSet::from_iter([mem::take(root)]);
-                self.state = State::ReadChildren;
-                VdirCoroutineState::Yielded(VdirYield::WantsDirRead(paths))
-            }
-            (State::ReadChildren, Some(VdirReply::DirRead(entries))) => {
-                let mut candidates = BTreeSet::new();
-
-                for paths in entries.into_values() {
-                    for path in paths {
-                        let Some(name) = path.file_name() else {
-                            continue;
-                        };
-
-                        if name.starts_with('.') {
-                            continue;
-                        }
-
-                        candidates.insert(path);
-                    }
-                }
-
-                if candidates.is_empty() {
-                    return VdirCoroutineState::Complete(Ok(BTreeSet::new()));
-                }
-
-                let probes = candidates.clone();
-                self.state = State::ProbeDirs { candidates };
-                VdirCoroutineState::Yielded(VdirYield::WantsDirExists(probes))
-            }
-            (State::ProbeDirs { candidates }, Some(VdirReply::DirExists(probes))) => {
-                let collection_paths: BTreeSet<VdirPath> = mem::take(candidates)
-                    .into_iter()
-                    .filter(|p| probes.get(p).copied().unwrap_or(false))
-                    .collect();
-
-                if collection_paths.is_empty() {
-                    return VdirCoroutineState::Complete(Ok(BTreeSet::new()));
-                }
-
-                let mut probes = BTreeMap::new();
-
-                for path in &collection_paths {
-                    probes.insert(path.join(DISPLAYNAME), path.clone());
-                    probes.insert(path.join(DESCRIPTION), path.clone());
-                    probes.insert(path.join(COLOR), path.clone());
-                }
-
-                let probe_paths: BTreeSet<VdirPath> = probes.keys().cloned().collect();
-                self.state = State::ProbeMetadata {
-                    collection_paths,
-                    probes,
-                };
-                VdirCoroutineState::Yielded(VdirYield::WantsFileExists(probe_paths))
-            }
-            (
-                State::ProbeMetadata {
-                    collection_paths,
-                    probes,
-                },
-                Some(VdirReply::FileExists(exists)),
-            ) => {
-                let collection_paths = mem::take(collection_paths);
-                let probes: BTreeMap<VdirPath, VdirPath> = mem::take(probes)
-                    .into_iter()
-                    .filter(|(probe, _)| exists.get(probe).copied().unwrap_or(false))
-                    .collect();
-
-                if probes.is_empty() {
-                    let collections = collection_paths
-                        .into_iter()
-                        .map(VdirCollection::from_path)
-                        .collect();
-                    return VdirCoroutineState::Complete(Ok(collections));
-                }
-
-                let probe_paths: BTreeSet<VdirPath> = probes.keys().cloned().collect();
-                self.state = State::ReadMetadata {
-                    collection_paths,
-                    probes,
-                };
-                VdirCoroutineState::Yielded(VdirYield::WantsFileRead(probe_paths))
-            }
-            (
-                State::ReadMetadata {
-                    collection_paths,
-                    probes,
-                },
-                Some(VdirReply::FileRead(mut contents)),
-            ) => {
-                let mut by_path: BTreeMap<VdirPath, VdirCollection> = mem::take(collection_paths)
-                    .into_iter()
-                    .map(|path| (path.clone(), VdirCollection::from_path(path)))
-                    .collect();
-
-                for (probe, owner) in mem::take(probes) {
-                    let Some(bytes) = contents.remove(&probe) else {
-                        continue;
-                    };
-
-                    let Some(collection) = by_path.get_mut(&owner) else {
-                        continue;
-                    };
-
-                    let Some(name) = probe.file_name() else {
-                        continue;
-                    };
-
-                    let value = String::from_utf8_lossy(&bytes).trim().to_string();
-                    if value.is_empty() {
-                        continue;
-                    }
-
-                    match name {
-                        DISPLAYNAME => collection.display_name = Some(value),
-                        DESCRIPTION => collection.description = Some(value),
-                        COLOR => collection.color = Some(value),
-                        _ => {}
-                    }
-                }
-
-                let collections: BTreeSet<VdirCollection> = by_path.into_values().collect();
-                trace!("found {} collections", collections.len());
-                VdirCoroutineState::Complete(Ok(collections))
-            }
-            (_, arg) => {
-                let err = VdirCollectionListError::UnexpectedArg(arg);
-                VdirCoroutineState::Complete(Err(err))
-            }
+/// The trimmed value of the metadata file `path`, none when it holds
+/// nothing but white space, is missing, or is no regular file.
+///
+/// The file is read at once: only a read failing for another reason than
+/// a missing path asks whether a regular file is there, which then fails
+/// the read naming it.
+async fn meta_read<V: VdirIo>(io: Io<V>, path: &VdirPath) -> Result<Option<String>, VdirFsError> {
+    let bytes = match io.file_read(path.as_str()).await {
+        Ok(bytes) => bytes,
+        Err(FsError::NotFound) => return Ok(None),
+        Err(FsError::Interrupted) => return Err(at(path)(FsError::Interrupted)),
+        Err(err) => {
+            return match is_file(io, path).await? {
+                true => Err(at(path)(err)),
+                false => Ok(None),
+            };
         }
-    }
-}
+    };
 
-#[derive(Debug)]
-enum State {
-    Start(VdirPath),
-    ReadChildren,
-    ProbeDirs {
-        candidates: BTreeSet<VdirPath>,
-    },
-    ProbeMetadata {
-        collection_paths: BTreeSet<VdirPath>,
-        probes: BTreeMap<VdirPath, VdirPath>,
-    },
-    ReadMetadata {
-        collection_paths: BTreeSet<VdirPath>,
-        probes: BTreeMap<VdirPath, VdirPath>,
-    },
-}
-
-impl fmt::Display for State {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Start(_) => f.write_str("start"),
-            Self::ReadChildren => f.write_str("read children"),
-            Self::ProbeDirs { .. } => f.write_str("probe dirs"),
-            Self::ProbeMetadata { .. } => f.write_str("probe metadata"),
-            Self::ReadMetadata { .. } => f.write_str("read metadata"),
-        }
-    }
+    let value = String::from_utf8_lossy(&bytes).trim().to_string();
+    Ok(Some(value).filter(|value| !value.is_empty()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use io_free::fs::{Fs, FsError, FsKind};
+
+    use crate::{collection::list::*, coroutine::script::*};
+
+    const IO: Io<Fs> = Io::new();
 
     #[test]
     fn empty_root_yields_no_collections() {
-        let mut cor = VdirCollectionList::new("root", VdirCollectionListOptions::default());
+        let root = VdirPath::from("root");
+        let steps = [Ask::dir_read("root").then(entries(&[]))];
 
-        let paths = expect_wants_dir_read(&mut cor);
-        assert!(paths.contains(&VdirPath::from("root")));
-
-        let mut entries = BTreeMap::new();
-        entries.insert(VdirPath::from("root"), BTreeSet::new());
-
-        let collections = expect_complete_ok(&mut cor, Some(VdirReply::DirRead(entries)));
+        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
         assert!(collections.is_empty());
     }
 
     #[test]
-    fn bare_collection_without_metadata() {
-        let mut cor = VdirCollectionList::new("root", VdirCollectionListOptions::default());
-        let _ = expect_wants_dir_read(&mut cor);
+    fn a_missing_root_yields_no_collections() {
+        let root = VdirPath::from("root");
+        let steps = [
+            Ask::dir_read("root").fail(FsError::NotFound),
+            Ask::meta("root").fail(FsError::NotFound),
+        ];
 
-        let mut entries = BTreeMap::new();
-        let contacts = VdirPath::from("root/contacts");
-        entries.insert(
-            VdirPath::from("root"),
-            BTreeSet::from_iter([contacts.clone()]),
+        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
+        assert!(collections.is_empty());
+    }
+
+    #[test]
+    fn a_root_that_is_no_directory_fails_naming_it() {
+        let root = VdirPath::from("root");
+        let steps = [
+            Ask::dir_read("root").fail(FsError::NotFound),
+            Ask::meta("root").then(Reply::Kind(FsKind::File)),
+        ];
+
+        let err = script(vdir_collection_list(IO, &root), &steps).unwrap_err();
+        assert!(
+            matches!(&err, VdirCollectionListError::NotDir(path) if *path == root),
+            "{err:?}"
         );
+    }
 
-        let probes = match cor.resume(Some(VdirReply::DirRead(entries))) {
-            VdirCoroutineState::Yielded(VdirYield::WantsDirExists(probes)) => probes,
-            state => panic!("expected WantsDirExists, got {state:?}"),
-        };
-        assert!(probes.contains(&contacts));
+    #[test]
+    fn bare_collection_without_metadata() {
+        let root = VdirPath::from("root");
+        let steps = [
+            Ask::dir_read("root").then(entries(&[
+                ("contacts", FsKind::Dir),
+                ("file.vcf", FsKind::File),
+                ("dangling", FsKind::Missing),
+            ])),
+            Ask::file_read("root/contacts/displayname").fail(FsError::NotFound),
+            Ask::file_read("root/contacts/description").fail(FsError::NotFound),
+            Ask::file_read("root/contacts/color").fail(FsError::NotFound),
+        ];
 
-        let mut exists = BTreeMap::new();
-        exists.insert(contacts.clone(), true);
-
-        let metadata = match cor.resume(Some(VdirReply::DirExists(exists))) {
-            VdirCoroutineState::Yielded(VdirYield::WantsFileExists(probes)) => probes,
-            state => panic!("expected WantsFileExists, got {state:?}"),
-        };
-        assert!(metadata.contains(&contacts.join(DISPLAYNAME)));
-
-        let absent: BTreeMap<VdirPath, bool> = metadata.into_iter().map(|p| (p, false)).collect();
-        let collections = expect_complete_ok(&mut cor, Some(VdirReply::FileExists(absent)));
+        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
         assert_eq!(collections.len(), 1);
         assert_eq!(collections.iter().next().unwrap().id(), "contacts");
     }
 
     #[test]
     fn dotfiles_are_skipped() {
-        let mut cor = VdirCollectionList::new("root", VdirCollectionListOptions::default());
-        let _ = expect_wants_dir_read(&mut cor);
+        let root = VdirPath::from("root");
+        let steps = [Ask::dir_read("root").then(entries(&[(".hidden", FsKind::Dir)]))];
 
-        let mut entries = BTreeMap::new();
-        entries.insert(
-            VdirPath::from("root"),
-            BTreeSet::from_iter([VdirPath::from("root/.hidden")]),
-        );
-
-        let collections = expect_complete_ok(&mut cor, Some(VdirReply::DirRead(entries)));
+        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
         assert!(collections.is_empty());
     }
 
     #[test]
-    fn unexpected_reply_returns_error() {
-        let mut cor = VdirCollectionList::new("root", VdirCollectionListOptions::default());
-        let _ = expect_wants_dir_read(&mut cor);
+    fn metadata_is_trimmed_and_white_space_is_no_value() {
+        let root = VdirPath::from("root");
+        let steps = [
+            Ask::dir_read("root").then(entries(&[("contacts", FsKind::Dir)])),
+            Ask::file_read("root/contacts/displayname").then(Reply::Bytes(b" Contacts\n".into())),
+            Ask::file_read("root/contacts/description").then(Reply::Bytes(b" \n".into())),
+            Ask::file_read("root/contacts/color").then(Reply::Bytes(b"#3366ff".into())),
+        ];
 
-        let err = match cor.resume(Some(VdirReply::DirCreate)) {
-            VdirCoroutineState::Complete(Err(err)) => err,
-            state => panic!("expected Complete(Err), got {state:?}"),
+        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
+        let contacts = collections.into_iter().next().unwrap();
+        assert_eq!(contacts.display_name.as_deref(), Some("Contacts"));
+        assert_eq!(contacts.description, None);
+        assert_eq!(contacts.color.as_deref(), Some("#3366ff"));
+    }
+
+    #[test]
+    fn a_metadata_name_that_is_no_file_gives_no_value() {
+        let root = VdirPath::from("root");
+        let err = || FsError::failed(core::fmt::Error);
+        let steps = [
+            Ask::dir_read("root").then(entries(&[("contacts", FsKind::Dir)])),
+            Ask::file_read("root/contacts/displayname").fail(err()),
+            Ask::meta("root/contacts/displayname").then(Reply::Kind(FsKind::Dir)),
+            Ask::file_read("root/contacts/description").fail(FsError::NotFound),
+            Ask::file_read("root/contacts/color").fail(FsError::NotFound),
+        ];
+
+        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
+        assert_eq!(collections.into_iter().next().unwrap().display_name, None);
+    }
+
+    #[test]
+    fn an_unreadable_metadata_file_fails_the_listing_naming_it() {
+        let root = VdirPath::from("root");
+        let steps = [
+            Ask::dir_read("root").then(entries(&[("contacts", FsKind::Dir)])),
+            Ask::file_read("root/contacts/displayname").fail(FsError::PermissionDenied),
+            Ask::meta("root/contacts/displayname").then(Reply::Kind(FsKind::File)),
+        ];
+
+        let err = script(vdir_collection_list(IO, &root), &steps).unwrap_err();
+        let VdirCollectionListError::Fs(err) = err else {
+            panic!("expected a filesystem error, got {err:?}");
         };
-        assert!(matches!(err, VdirCollectionListError::UnexpectedArg(_)));
-    }
-
-    fn expect_wants_dir_read(cor: &mut VdirCollectionList) -> BTreeSet<VdirPath> {
-        match cor.resume(None) {
-            VdirCoroutineState::Yielded(VdirYield::WantsDirRead(paths)) => paths,
-            state => panic!("expected WantsDirRead, got {state:?}"),
-        }
-    }
-
-    fn expect_complete_ok(
-        cor: &mut VdirCollectionList,
-        arg: Option<VdirReply>,
-    ) -> BTreeSet<VdirCollection> {
-        match cor.resume(arg) {
-            VdirCoroutineState::Complete(Ok(collections)) => collections,
-            state => panic!("expected Complete(Ok), got {state:?}"),
-        }
+        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
+        assert_eq!(err.path.as_str(), "root/contacts/displayname");
     }
 }

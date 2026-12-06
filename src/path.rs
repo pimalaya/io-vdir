@@ -121,7 +121,7 @@ impl AsRef<str> for VdirPath {
     }
 }
 
-#[cfg(feature = "client")]
+#[cfg(feature = "std")]
 impl AsRef<std::path::Path> for VdirPath {
     fn as_ref(&self) -> &std::path::Path {
         std::path::Path::new(&self.0)

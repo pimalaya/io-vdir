@@ -6,7 +6,12 @@
 //! cargo run --example std_store_item
 //! ```
 
-use io_vdir::{client::VdirClient, collection::VdirCollection, item::VdirItemKind, path::VdirPath};
+use io_vdir::{
+    client::{VdirClient, VdirClientStd},
+    collection::VdirCollection,
+    item::{VdirItemKind, store::VdirItemStoreMode},
+    path::VdirPath,
+};
 use tempfile::tempdir;
 
 fn main() {
@@ -15,7 +20,7 @@ fn main() {
     let tmp = tempdir().unwrap();
     let root = VdirPath::new(tmp.path().to_string_lossy().into_owned());
 
-    let client = VdirClient::new(root.clone());
+    let mut client = VdirClientStd::new(root.clone());
 
     let collection_path = root.join("contacts");
     let collection = VdirCollection {
@@ -25,15 +30,17 @@ fn main() {
         color: Some("#3366ff".into()),
     };
 
-    client.create_collection(collection).unwrap();
+    client.collection_create(&collection).unwrap();
 
     let contents = b"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n".to_vec();
+    let kind = VdirItemKind::Vcard;
+    let mode = VdirItemStoreMode::Replace;
 
-    let (id, path) = client
-        .store_item(collection_path, None, VdirItemKind::Vcard, contents)
+    let out = client
+        .item_store(&collection_path, None, kind, contents, mode)
         .unwrap();
 
     println!("Stored item:");
-    println!("  ID:   {id}");
-    println!("  Path: {path}");
+    println!("  ID:   {}", out.id);
+    println!("  Path: {}", out.path);
 }

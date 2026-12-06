@@ -2,10 +2,11 @@
 
 Vdir client library for Rust
 
-This library is composed of 2 feature-gated layers:
+This library is composed of 3 feature-gated layers:
 
-- Low-level **I/O-free** coroutines: no_std-compatible state machines containing the whole Vdir logic, usable anywhere
-- Mid-level **standard client**: a blocking client that runs the coroutines against the local filesystem for you
+- Low-level **I/O-free** coroutines: no_std async functions on [io-free](https://github.com/pimalaya/io-free) containing the whole Vdir logic, usable anywhere
+- Mid-level **client traits**: every operation over one run method, for an application answering the filesystem its own way
+- High-level **standard client**: a blocking client that runs the coroutines against the local filesystem for you
 
 ## Table of contents
 
@@ -21,8 +22,9 @@ This library is composed of 2 feature-gated layers:
 
 ## Features
 
-- **I/O-free core**: state machines carrying the whole Vdir logic, with no filesystem calls and no async runtime, so the same operations drive blocking, async or test harnesses.
-- **Standard client**: a blocking client running every operation against the local filesystem (requires `client` feature).
+- **I/O-free core**: async coroutines carrying the whole Vdir logic, asking io-free's filesystem requests one path at a time and given their randomness before they run, with no filesystem calls and no async runtime, so the same operations drive blocking, async or test harnesses.
+- **Client traits**: a blocking and an async trait carrying every operation over one run method, for an application answering the filesystem its own way (requires `client` feature, no_std).
+- **Standard client**: a blocking client answering every request with the local filesystem through pimalaya-stream (requires `std` feature).
 - **Collections**: create, delete, list, rename and update collection directories, including the optional display name, description and color metadata markers.
 - **Items**: store, get, list, read, locate, copy, move and delete contact and calendar files, written atomically through a temporary file and a rename. A listing names the items with their stat and reads none, and a store can be made conditional on that stat.
 

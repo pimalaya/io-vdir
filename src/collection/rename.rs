@@ -6,186 +6,78 @@
 //! # Example
 //!
 //! ```rust,no_run
-//! use std::fs;
+//! use io_vdir::{
+//!     client::{VdirClient, VdirClientStd},
+//!     path::VdirPath,
+//! };
 //!
-//! use io_vdir::{collection::rename::*, coroutine::*};
-//!
-//! let opts = VdirCollectionRenameOptions::default();
-//! let mut coroutine = VdirCollectionRename::new("/tmp/vdir/contacts", "people", opts);
-//! let mut arg = None;
-//!
-//! loop {
-//!     match coroutine.resume(arg.take()) {
-//!         VdirCoroutineState::Yielded(VdirYield::WantsRename(pairs)) => {
-//!             for (from, to) in pairs {
-//!                 fs::rename(from.as_str(), to.as_str()).unwrap();
-//!             }
-//!             arg = Some(VdirReply::Rename);
-//!         }
-//!         VdirCoroutineState::Complete(Ok(())) => break,
-//!         VdirCoroutineState::Complete(Err(err)) => panic!("{err}"),
-//!         state => panic!("unexpected state {state:?}"),
-//!     }
-//! }
+//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! let path = VdirPath::from("/tmp/vdir/contacts");
+//! client.collection_rename(&path, "people").unwrap();
 //! ```
-
-use core::{fmt, mem};
 
 use alloc::string::{String, ToString};
 
+use io_free::io::Io;
 use thiserror::Error;
 
 use crate::{
-    coroutine::*,
+    coroutine::{VdirFsError, VdirIo, rename},
     path::{VdirPath, is_name},
 };
 
-/// Failure causes during a [`VdirCollectionRename`] step.
+/// Failure causes of [`vdir_collection_rename`].
 #[derive(Clone, Debug, Error)]
 pub enum VdirCollectionRenameError {
-    /// The driver fed back a reply that does not match the pending
-    /// request.
-    #[error("Vdir collection rename failed: unexpected arg {0:?}")]
-    UnexpectedArg(Option<VdirReply>),
-
     /// The new name cannot name a collection next to the renamed one.
     #[error("Vdir collection rename failed: invalid collection name {0:?}")]
     InvalidName(String),
-}
 
-/// Options for [`VdirCollectionRename::new`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct VdirCollectionRenameOptions {}
+    /// The rename failed.
+    #[error(transparent)]
+    Fs(#[from] VdirFsError),
+}
 
 /// Renames the collection at `path` to `name`, keeping the same parent
 /// directory.
-#[derive(Debug)]
-pub struct VdirCollectionRename {
-    state: State,
-    #[allow(dead_code)]
-    opts: VdirCollectionRenameOptions,
-}
-
-impl VdirCollectionRename {
-    /// Creates a new coroutine that will rename the collection at
-    /// `path` to `name` (keeping the same parent directory).
-    pub fn new(
-        path: impl Into<VdirPath>,
-        name: impl ToString,
-        opts: VdirCollectionRenameOptions,
-    ) -> Self {
-        Self {
-            opts,
-            state: State::Start {
-                path: path.into(),
-                name: name.to_string(),
-            },
-        }
+pub async fn vdir_collection_rename<V: VdirIo>(
+    io: Io<V>,
+    path: &VdirPath,
+    name: &str,
+) -> Result<(), VdirCollectionRenameError> {
+    if !is_name(name) {
+        let err = VdirCollectionRenameError::InvalidName(name.to_string());
+        return Err(err);
     }
-}
 
-impl VdirCoroutine for VdirCollectionRename {
-    type Yield = VdirYield;
-    type Return = Result<(), VdirCollectionRenameError>;
-
-    fn resume(&mut self, arg: Option<VdirReply>) -> VdirCoroutineState<Self::Yield, Self::Return> {
-        match (&mut self.state, arg) {
-            (State::Start { path, name }, None) => {
-                let name = mem::take(name);
-
-                if !is_name(&name) {
-                    let err = VdirCollectionRenameError::InvalidName(name);
-                    return VdirCoroutineState::Complete(Err(err));
-                }
-
-                let from = mem::take(path);
-                let to = from.with_file_name(&name);
-                let pairs = vec![(from, to)];
-                self.state = State::Rename;
-                VdirCoroutineState::Yielded(VdirYield::WantsRename(pairs))
-            }
-            (State::Rename, Some(VdirReply::Rename)) => VdirCoroutineState::Complete(Ok(())),
-            (_, arg) => {
-                let err = VdirCollectionRenameError::UnexpectedArg(arg);
-                VdirCoroutineState::Complete(Err(err))
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
-enum State {
-    Start { path: VdirPath, name: String },
-    Rename,
-}
-
-impl fmt::Display for State {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Start { .. } => f.write_str("start"),
-            Self::Rename => f.write_str("rename collection"),
-        }
-    }
+    rename(io, path, &path.with_file_name(name)).await?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use io_free::fs::Fs;
+
+    use crate::{collection::rename::*, coroutine::script::*};
+
+    const IO: Io<Fs> = Io::new();
 
     #[test]
     fn renames_within_same_parent() {
-        let mut cor = VdirCollectionRename::new(
-            "root/contacts",
-            "people",
-            VdirCollectionRenameOptions::default(),
-        );
+        let path = VdirPath::from("root/contacts");
+        let steps = [Ask::rename("root/contacts", "root/people").done()];
 
-        let pairs = match cor.resume(None) {
-            VdirCoroutineState::Yielded(VdirYield::WantsRename(pairs)) => pairs,
-            state => panic!("expected WantsRename, got {state:?}"),
-        };
-        assert_eq!(
-            pairs,
-            vec![(
-                VdirPath::from("root/contacts"),
-                VdirPath::from("root/people")
-            )]
-        );
-
-        match cor.resume(Some(VdirReply::Rename)) {
-            VdirCoroutineState::Complete(Ok(())) => {}
-            state => panic!("expected Complete(Ok), got {state:?}"),
-        }
-    }
-
-    #[test]
-    fn unexpected_reply_returns_error() {
-        let mut cor = VdirCollectionRename::new(
-            "root/contacts",
-            "people",
-            VdirCollectionRenameOptions::default(),
-        );
-        let _ = cor.resume(None);
-
-        let err = match cor.resume(Some(VdirReply::DirCreate)) {
-            VdirCoroutineState::Complete(Err(err)) => err,
-            state => panic!("expected Complete(Err), got {state:?}"),
-        };
-        assert!(matches!(err, VdirCollectionRenameError::UnexpectedArg(_)));
+        script(vdir_collection_rename(IO, &path, "people"), &steps).unwrap();
     }
 
     #[test]
     fn invalid_name_returns_error() {
-        for name in ["", ".people", "..", "../people", "a/b", "a\0b"] {
-            let mut cor = VdirCollectionRename::new(
-                "root/contacts",
-                name,
-                VdirCollectionRenameOptions::default(),
-            );
+        let path = VdirPath::from("root/contacts");
 
-            match cor.resume(None) {
-                VdirCoroutineState::Complete(Err(VdirCollectionRenameError::InvalidName(_))) => {}
-                state => panic!("expected InvalidName for {name:?}, got {state:?}"),
+        for name in ["", ".people", "..", "../people", "a/b", "a\0b"] {
+            match script(vdir_collection_rename(IO, &path, name), &[]) {
+                Err(VdirCollectionRenameError::InvalidName(_)) => {}
+                out => panic!("expected InvalidName for {name:?}, got {out:?}"),
             }
         }
     }

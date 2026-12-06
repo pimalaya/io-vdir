@@ -5,16 +5,23 @@
 //! A collection is a directory holding items; it may also carry the
 //! optional metadata markers (display name, description, color)
 //! defined by the [vdir specification]. The coroutine submodules own
-//! one operation each; this module owns the shared handle and the
-//! marker file names they read and write.
+//! one operation each; this module owns the shared handle, the marker
+//! file names they read and write, and how a create or an update writes
+//! them.
 //!
 //! [vdir specification]: https://vdirsyncer.pimutils.org/en/stable/vdir.html#metadata
 
 use core::hash::{Hash, Hasher};
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 
-use crate::path::VdirPath;
+use io_free::io::Io;
+
+use crate::{
+    coroutine::{VdirFsError, VdirIo, tmp_create, tmp_discard, tmp_rename, tmp_write},
+    item::{TMP, TMP_LEN, VdirRandom, push_hex},
+    path::VdirPath,
+};
 
 pub mod create;
 pub mod delete;
@@ -91,4 +98,74 @@ impl From<VdirPath> for VdirCollection {
     fn from(path: VdirPath) -> Self {
         Self::from_path(path)
     }
+}
+
+/// The temporary file the metadata file `name` of `dir` is written to
+/// before its rename, `<name>.<random>.tmp`, named after `seed`.
+pub(crate) fn meta_tmp_path(dir: &VdirPath, name: &str, seed: [u8; TMP_LEN]) -> VdirPath {
+    let mut tmp_name = format!("{name}.");
+    push_hex(&mut tmp_name, &seed);
+    tmp_name.push('.');
+    tmp_name.push_str(TMP);
+    dir.join(&tmp_name)
+}
+
+/// Writes each `(name, value)` of `fields` as the metadata file `name`
+/// of `dir`, through a temporary file named after `random`, then renames
+/// them all into place.
+///
+/// Each temporary file is created empty, only when none is there (a
+/// missing `dir` and its parents created then, once), and its value
+/// written into it, as [`vdir_item_store`] stages an item: no other
+/// writer's file, nor what a symbolic link there points to, is ever
+/// written. A failure but an interruption removes every temporary file
+/// written and not renamed yet before failing.
+///
+/// [`vdir_item_store`]: crate::item::store::vdir_item_store
+pub(crate) async fn meta_publish<V: VdirIo>(
+    io: Io<V>,
+    dir: &VdirPath,
+    fields: &[(&str, &str)],
+    random: &VdirRandom,
+) -> Result<(), VdirFsError> {
+    let mut staged = Vec::new();
+
+    for &(name, value) in fields {
+        let tmp_path = meta_tmp_path(dir, name, random.tmp);
+
+        let written = match tmp_create(io, Some(dir), &tmp_path).await {
+            Ok(()) => tmp_write(io, &tmp_path, value.as_bytes().to_vec()).await,
+            Err(err) => Err(err),
+        };
+
+        if let Err(err) = written {
+            return meta_abort(io, &staged, err).await;
+        }
+
+        staged.push((tmp_path, dir.join(name)));
+    }
+
+    for (i, (tmp_path, final_path)) in staged.iter().enumerate() {
+        if let Err(err) = tmp_rename(io, tmp_path, final_path).await {
+            return meta_abort(io, &staged[i + 1..], err).await;
+        }
+    }
+
+    Ok(())
+}
+
+/// Fails with `err`, removing the temporary files of `staged` first
+/// unless `err` is an interruption.
+async fn meta_abort<V: VdirIo>(
+    io: Io<V>,
+    staged: &[(VdirPath, VdirPath)],
+    err: VdirFsError,
+) -> Result<(), VdirFsError> {
+    if !err.is_interrupted() {
+        for (tmp_path, _) in staged {
+            tmp_discard(io, tmp_path).await?;
+        }
+    }
+
+    Err(err)
 }

@@ -1,217 +1,208 @@
-//! I/O-free coroutine reading the bytes of listed Vdir items.
+//! I/O-free coroutines reading the bytes of listed Vdir items.
 //!
-//! Takes the entries [`VdirItemList`] returned, or any part of them:
-//! the caller picks the batch, so a large collection never has to sit
-//! in one reply. An entry whose file the driver could not read is
-//! reported back instead of failing the batch.
+//! Take the entries [`vdir_item_list`] returned, or any part of them:
+//! the caller picks the batch, so a large collection never has to sit in
+//! memory at once. [`vdir_item_read_readable`] reports an entry it could
+//! not read beside the items it could; [`vdir_item_read`] fails on it
+//! instead, but for an entry whose file is gone since the listing.
 //!
-//! [`VdirItemList`]: crate::item::list::VdirItemList
+//! [`vdir_item_list`]: crate::item::list::vdir_item_list
 //!
 //! # Example
 //!
 //! ```rust,no_run
-//! use std::{collections::BTreeMap, fs};
-//!
-//! use io_vdir::{coroutine::*, item::{read::*, VdirItemEntry}};
-//!
-//! let entries: Vec<VdirItemEntry> = Vec::new(); // a batch of listed entries
-//! let opts = VdirItemReadOptions::default();
-//! let mut coroutine = VdirItemRead::new(entries, opts);
-//! let mut arg = None;
-//!
-//! let out = loop {
-//!     match coroutine.resume(arg.take()) {
-//!         VdirCoroutineState::Yielded(VdirYield::WantsFileRead(paths)) => {
-//!             let mut map = BTreeMap::new();
-//!             for path in paths {
-//!                 if let Ok(bytes) = fs::read(path.as_str()) {
-//!                     map.insert(path, bytes);
-//!                 }
-//!             }
-//!             arg = Some(VdirReply::FileRead(map));
-//!         }
-//!         VdirCoroutineState::Complete(Ok(out)) => break out,
-//!         VdirCoroutineState::Complete(Err(err)) => panic!("{err}"),
-//!         state => panic!("unexpected state {state:?}"),
-//!     }
+//! use io_vdir::{
+//!     client::{VdirClient, VdirClientStd},
+//!     path::VdirPath,
 //! };
+//!
+//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! let contacts = VdirPath::from("/tmp/vdir/contacts");
+//! let entries = client.item_list(&contacts).unwrap();
+//! let entries: Vec<_> = entries.into_iter().collect();
+//! let out = client.item_read_readable(&entries).unwrap();
 //!
 //! println!("read {}, skipped {}", out.items.len(), out.unreadable.len());
 //! ```
 
-use core::{fmt, mem};
+use alloc::collections::{BTreeMap, BTreeSet};
 
-use alloc::collections::BTreeSet;
-
+use io_free::{fs::FsError, io::Io};
 use log::trace;
 use thiserror::Error;
 
 use crate::{
-    coroutine::*,
+    coroutine::{VdirFsError, VdirIo, at},
     item::{VdirItem, VdirItemEntry},
 };
 
-/// Failure causes during a [`VdirItemRead`] step.
+/// Failure causes of [`vdir_item_read`] and [`vdir_item_read_readable`].
 #[derive(Clone, Debug, Error)]
 pub enum VdirItemReadError {
-    /// The driver fed back a reply that does not match the pending
-    /// request.
-    #[error("Vdir item read failed: unexpected arg {0:?}")]
-    UnexpectedArg(Option<VdirReply>),
+    /// A read failed: interrupted, or, for [`vdir_item_read`], failing
+    /// for another reason than a file gone.
+    #[error(transparent)]
+    Fs(#[from] VdirFsError),
 }
 
-/// Successful output of [`VdirItemRead`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// Successful output of [`vdir_item_read_readable`].
+#[derive(Clone, Debug, Default)]
 pub struct VdirItemReadOutput {
     /// Items whose bytes were read.
     pub items: BTreeSet<VdirItem>,
-    /// Entries whose file the driver could not read.
-    pub unreadable: BTreeSet<VdirItemEntry>,
+    /// Entries whose file could not be read, with the error each read
+    /// failed with ([`FsError::NotFound`] for a file gone since the
+    /// listing).
+    pub unreadable: BTreeMap<VdirItemEntry, FsError>,
 }
 
-/// Options for [`VdirItemRead::new`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct VdirItemReadOptions {}
+/// Reads the bytes of `entries`, one request per entry, returning the
+/// items beside the entries that could not be read with the error each
+/// read failed with.
+///
+/// An entry that cannot be read is no item with empty bytes and no
+/// failure: the caller holds both. Only an interruption fails, at once.
+pub async fn vdir_item_read_readable<V: VdirIo>(
+    io: Io<V>,
+    entries: &[VdirItemEntry],
+) -> Result<VdirItemReadOutput, VdirItemReadError> {
+    let mut out = VdirItemReadOutput::default();
 
-/// Reads the bytes of a batch of listed Vdir items.
-#[derive(Debug)]
-pub struct VdirItemRead {
-    state: State,
-    #[allow(dead_code)]
-    opts: VdirItemReadOptions,
-}
-
-impl VdirItemRead {
-    /// Creates a new coroutine that will read the bytes of `entries`
-    /// in one request.
-    pub fn new(
-        entries: impl IntoIterator<Item = VdirItemEntry>,
-        opts: VdirItemReadOptions,
-    ) -> Self {
-        Self {
-            opts,
-            state: State::Start(entries.into_iter().collect()),
-        }
-    }
-}
-
-impl VdirCoroutine for VdirItemRead {
-    type Yield = VdirYield;
-    type Return = Result<VdirItemReadOutput, VdirItemReadError>;
-
-    fn resume(&mut self, arg: Option<VdirReply>) -> VdirCoroutineState<Self::Yield, Self::Return> {
-        match (&mut self.state, arg) {
-            (State::Start(entries), None) => {
-                let entries = mem::take(entries);
-
-                if entries.is_empty() {
-                    return VdirCoroutineState::Complete(Ok(VdirItemReadOutput::default()));
-                }
-
-                let paths = entries.iter().map(|entry| entry.path.clone()).collect();
-                self.state = State::Read(entries);
-                VdirCoroutineState::Yielded(VdirYield::WantsFileRead(paths))
+    for entry in entries {
+        match io.file_read(entry.path.as_str()).await {
+            Ok(contents) => {
+                out.items.insert(item(entry, contents));
             }
-            (State::Read(entries), Some(VdirReply::FileRead(mut contents))) => {
-                let mut out = VdirItemReadOutput::default();
-
-                for entry in mem::take(entries) {
-                    let Some(contents) = contents.remove(&entry.path) else {
-                        out.unreadable.insert(entry);
-                        continue;
-                    };
-
-                    out.items.insert(VdirItem {
-                        path: entry.path,
-                        kind: entry.kind,
-                        contents,
-                        meta: entry.meta,
-                    });
-                }
-
-                trace!("read {} items", out.items.len());
-                trace!("skipped {} unreadable items", out.unreadable.len());
-                VdirCoroutineState::Complete(Ok(out))
+            Err(FsError::Interrupted) => {
+                return Err(at(&entry.path)(FsError::Interrupted).into());
             }
-            (_, arg) => {
-                let err = VdirItemReadError::UnexpectedArg(arg);
-                VdirCoroutineState::Complete(Err(err))
+            Err(err) => {
+                trace!("read {} failed: {err}", entry.path);
+                out.unreadable.insert(entry.clone(), err);
             }
         }
     }
+
+    trace!("read {} items", out.items.len());
+    trace!("skipped {} unreadable items", out.unreadable.len());
+    Ok(out)
 }
 
-#[derive(Debug)]
-enum State {
-    Start(BTreeSet<VdirItemEntry>),
-    Read(BTreeSet<VdirItemEntry>),
-}
+/// Reads the bytes of `entries`, one request per entry.
+///
+/// An entry that cannot be read fails the batch naming its path, so a
+/// caller comparing listings never takes it for a deleted item. An entry
+/// whose file is gone since the listing ([`FsError::NotFound`]) was
+/// deleted: it is left out without failing.
+pub async fn vdir_item_read<V: VdirIo>(
+    io: Io<V>,
+    entries: &[VdirItemEntry],
+) -> Result<BTreeSet<VdirItem>, VdirItemReadError> {
+    let mut items = BTreeSet::new();
 
-impl fmt::Display for State {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Start(_) => f.write_str("start"),
-            Self::Read(_) => f.write_str("read items"),
+    for entry in entries {
+        match io.file_read(entry.path.as_str()).await {
+            Ok(contents) => {
+                items.insert(item(entry, contents));
+            }
+            Err(FsError::NotFound) => trace!("skip vanished item {}", entry.path),
+            Err(err) => return Err(at(&entry.path)(err).into()),
         }
+    }
+
+    trace!("read {} items", items.len());
+    Ok(items)
+}
+
+/// The item of `entry` holding `contents`.
+fn item(entry: &VdirItemEntry, contents: alloc::vec::Vec<u8>) -> VdirItem {
+    VdirItem {
+        path: entry.path.clone(),
+        kind: entry.kind,
+        contents,
+        meta: entry.meta,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::{collections::BTreeMap, vec::Vec};
+    use alloc::vec::Vec;
+
+    use io_free::fs::{Fs, FsError};
 
     use crate::{
+        coroutine::{VdirFileMeta, script::*},
         item::{VdirItemEntry, VdirItemKind, read::*},
         path::VdirPath,
     };
+
+    const IO: Io<Fs> = Io::new();
 
     #[test]
     fn unreadable_entry_is_reported_not_fatal() {
         let alice = entry("alice");
         let bob = entry("bob");
-        let opts = VdirItemReadOptions::default();
-        let mut cor = VdirItemRead::new([alice.clone(), bob.clone()], opts);
+        let steps = [
+            Ask::file_read("root/contacts/alice.vcf").then(Reply::Bytes(b"BEGIN:VCARD".into())),
+            Ask::file_read("root/contacts/bob.vcf").fail(FsError::PermissionDenied),
+        ];
 
-        let paths = match cor.resume(None) {
-            VdirCoroutineState::Yielded(VdirYield::WantsFileRead(paths)) => paths,
-            state => panic!("expected WantsFileRead, got {state:?}"),
-        };
-        assert_eq!(paths.len(), 2);
-
-        let contents = BTreeMap::from_iter([(alice.path.clone(), b"BEGIN:VCARD".to_vec())]);
-        let out = match cor.resume(Some(VdirReply::FileRead(contents))) {
-            VdirCoroutineState::Complete(Ok(out)) => out,
-            state => panic!("expected Complete(Ok), got {state:?}"),
-        };
+        let entries = [alice.clone(), bob.clone()];
+        let out = script(vdir_item_read_readable(IO, &entries), &steps).unwrap();
 
         let items: Vec<_> = out.items.into_iter().collect();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].path, alice.path);
         assert_eq!(items[0].contents, b"BEGIN:VCARD");
         assert_eq!(items[0].meta, alice.meta);
-        assert_eq!(out.unreadable.into_iter().collect::<Vec<_>>(), [bob]);
+
+        let unreadable: Vec<_> = out.unreadable.into_iter().collect();
+        assert_eq!(unreadable.len(), 1);
+        assert_eq!(unreadable[0].0, bob);
+        assert!(matches!(unreadable[0].1, FsError::PermissionDenied));
     }
 
     #[test]
     fn empty_batch_asks_nothing() {
-        let mut cor = VdirItemRead::new([], VdirItemReadOptions::default());
+        let out = script(vdir_item_read_readable(IO, &[]), &[]).unwrap();
+        assert!(out.items.is_empty());
 
-        match cor.resume(None) {
-            VdirCoroutineState::Complete(Ok(out)) => assert!(out.items.is_empty()),
-            state => panic!("expected Complete(Ok), got {state:?}"),
-        }
+        let items = script(vdir_item_read(IO, &[]), &[]).unwrap();
+        assert!(items.is_empty());
     }
 
     #[test]
-    fn unexpected_reply_returns_error() {
-        let mut cor = VdirItemRead::new([entry("alice")], VdirItemReadOptions::default());
-        let _ = cor.resume(None);
+    fn an_interruption_ends_the_reads() {
+        let entries = [entry("alice"), entry("bob")];
+        let steps = [Ask::file_read("root/contacts/alice.vcf").fail(FsError::Interrupted)];
 
-        let err = match cor.resume(Some(VdirReply::DirCreate)) {
-            VdirCoroutineState::Complete(Err(err)) => err,
-            state => panic!("expected Complete(Err), got {state:?}"),
-        };
-        assert!(matches!(err, VdirItemReadError::UnexpectedArg(_)));
+        let VdirItemReadError::Fs(err) =
+            script(vdir_item_read_readable(IO, &entries), &steps).unwrap_err();
+        assert!(err.is_interrupted());
+        assert_eq!(err.path.as_str(), "root/contacts/alice.vcf");
+    }
+
+    #[test]
+    fn a_strict_read_fails_naming_the_entry_and_stops() {
+        let entries = [entry("alice"), entry("bob")];
+        let steps = [Ask::file_read("root/contacts/alice.vcf").fail(FsError::PermissionDenied)];
+
+        let VdirItemReadError::Fs(err) = script(vdir_item_read(IO, &entries), &steps).unwrap_err();
+        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
+        assert_eq!(err.path.as_str(), "root/contacts/alice.vcf");
+    }
+
+    #[test]
+    fn a_strict_read_leaves_a_vanished_entry_out() {
+        let entries = [entry("alice"), entry("bob")];
+        let steps = [
+            Ask::file_read("root/contacts/alice.vcf").fail(FsError::NotFound),
+            Ask::file_read("root/contacts/bob.vcf").then(Reply::Bytes(b"BEGIN:VCARD".into())),
+        ];
+
+        let items = script(vdir_item_read(IO, &entries), &steps).unwrap();
+        let ids: Vec<_> = items.iter().filter_map(|item| item.id()).collect();
+        assert_eq!(ids, ["bob"]);
     }
 
     fn entry(id: &str) -> VdirItemEntry {

@@ -3,136 +3,65 @@
 //! # Example
 //!
 //! ```rust,no_run
-//! use std::fs;
+//! use io_vdir::{
+//!     client::{VdirClient, VdirClientStd},
+//!     path::VdirPath,
+//! };
 //!
-//! use io_vdir::{collection::delete::*, coroutine::*};
-//!
-//! let opts = VdirCollectionDeleteOptions::default();
-//! let mut coroutine = VdirCollectionDelete::new("/tmp/vdir/contacts", opts);
-//! let mut arg = None;
-//!
-//! loop {
-//!     match coroutine.resume(arg.take()) {
-//!         VdirCoroutineState::Yielded(VdirYield::WantsDirRemove(paths)) => {
-//!             for path in paths {
-//!                 fs::remove_dir_all(path.as_str()).unwrap();
-//!             }
-//!             arg = Some(VdirReply::DirRemove);
-//!         }
-//!         VdirCoroutineState::Complete(Ok(())) => break,
-//!         VdirCoroutineState::Complete(Err(err)) => panic!("{err}"),
-//!         state => panic!("unexpected state {state:?}"),
-//!     }
-//! }
+//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! client.collection_delete(&VdirPath::from("/tmp/vdir/contacts")).unwrap();
 //! ```
 
-use core::{fmt, mem};
-
-use alloc::collections::BTreeSet;
-
+use io_free::io::Io;
 use thiserror::Error;
 
-use crate::{coroutine::*, path::VdirPath};
+use crate::{
+    coroutine::{VdirFsError, VdirIo, at},
+    path::VdirPath,
+};
 
-/// Failure causes during a [`VdirCollectionDelete`] step.
+/// Failure causes of [`vdir_collection_delete`].
 #[derive(Clone, Debug, Error)]
 pub enum VdirCollectionDeleteError {
-    /// The driver fed back a reply that does not match the pending
-    /// request.
-    #[error("Vdir collection delete failed: unexpected arg {0:?}")]
-    UnexpectedArg(Option<VdirReply>),
+    /// The removal of the collection directory failed, a missing one
+    /// included.
+    #[error(transparent)]
+    Fs(#[from] VdirFsError),
 }
 
-/// Options for [`VdirCollectionDelete::new`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct VdirCollectionDeleteOptions {}
-
-/// Recursively removes the collection directory rooted at `path`.
-#[derive(Debug)]
-pub struct VdirCollectionDelete {
-    state: State,
-    #[allow(dead_code)]
-    opts: VdirCollectionDeleteOptions,
-}
-
-impl VdirCollectionDelete {
-    /// Creates a new coroutine that will recursively remove the
-    /// collection at `path`.
-    pub fn new(path: impl Into<VdirPath>, opts: VdirCollectionDeleteOptions) -> Self {
-        let paths = BTreeSet::from_iter([path.into()]);
-        Self {
-            opts,
-            state: State::Start { paths },
-        }
-    }
-}
-
-impl VdirCoroutine for VdirCollectionDelete {
-    type Yield = VdirYield;
-    type Return = Result<(), VdirCollectionDeleteError>;
-
-    fn resume(&mut self, arg: Option<VdirReply>) -> VdirCoroutineState<Self::Yield, Self::Return> {
-        match (&mut self.state, arg) {
-            (State::Start { paths }, None) => {
-                let paths = mem::take(paths);
-                self.state = State::Remove;
-                VdirCoroutineState::Yielded(VdirYield::WantsDirRemove(paths))
-            }
-            (State::Remove, Some(VdirReply::DirRemove)) => VdirCoroutineState::Complete(Ok(())),
-            (_, arg) => {
-                let err = VdirCollectionDeleteError::UnexpectedArg(arg);
-                VdirCoroutineState::Complete(Err(err))
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
-enum State {
-    Start { paths: BTreeSet<VdirPath> },
-    Remove,
-}
-
-impl fmt::Display for State {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Start { .. } => f.write_str("start"),
-            Self::Remove => f.write_str("remove collection"),
-        }
-    }
+/// Removes the collection directory `path` with everything inside.
+pub async fn vdir_collection_delete<V: VdirIo>(
+    io: Io<V>,
+    path: &VdirPath,
+) -> Result<(), VdirCollectionDeleteError> {
+    io.dir_remove(path.as_str(), true).await.map_err(at(path))?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use io_free::fs::{Fs, FsError};
+
+    use crate::{collection::delete::*, coroutine::script::*};
+
+    const IO: Io<Fs> = Io::new();
 
     #[test]
     fn removes_collection_directory() {
-        let mut cor =
-            VdirCollectionDelete::new("root/contacts", VdirCollectionDeleteOptions::default());
+        let path = VdirPath::from("root/contacts");
+        let steps = [Ask::dir_remove("root/contacts").done()];
 
-        let paths = match cor.resume(None) {
-            VdirCoroutineState::Yielded(VdirYield::WantsDirRemove(paths)) => paths,
-            state => panic!("expected WantsDirRemove, got {state:?}"),
-        };
-        assert!(paths.contains(&VdirPath::from("root/contacts")));
-
-        match cor.resume(Some(VdirReply::DirRemove)) {
-            VdirCoroutineState::Complete(Ok(())) => {}
-            state => panic!("expected Complete(Ok), got {state:?}"),
-        }
+        script(vdir_collection_delete(IO, &path), &steps).unwrap();
     }
 
     #[test]
-    fn unexpected_reply_returns_error() {
-        let mut cor =
-            VdirCollectionDelete::new("root/contacts", VdirCollectionDeleteOptions::default());
-        let _ = cor.resume(None);
+    fn a_missing_collection_fails_naming_it() {
+        let path = VdirPath::from("root/contacts");
+        let steps = [Ask::dir_remove("root/contacts").fail(FsError::NotFound)];
 
-        let err = match cor.resume(Some(VdirReply::FileRemove)) {
-            VdirCoroutineState::Complete(Err(err)) => err,
-            state => panic!("expected Complete(Err), got {state:?}"),
-        };
-        assert!(matches!(err, VdirCollectionDeleteError::UnexpectedArg(_)));
+        let VdirCollectionDeleteError::Fs(err) =
+            script(vdir_collection_delete(IO, &path), &steps).unwrap_err();
+        assert!(matches!(err.err, FsError::NotFound), "{err:?}");
+        assert_eq!(err.path, path);
     }
 }

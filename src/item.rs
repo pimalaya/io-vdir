@@ -1,7 +1,7 @@
 //! Vdir items: the [`VdirItem`] handle, its [`VdirItemKind`] and the
-//! [`VdirItemEntry`] a listing names it by, plus the I/O-free
-//! coroutines for the item lifecycle (store, get, list, read, locate,
-//! copy, move, delete).
+//! [`VdirItemEntry`] a listing names it by, the [`VdirRandom`] bytes a
+//! write names its files after, plus the I/O-free coroutines for the item
+//! lifecycle (store, get, list, read, locate, copy, move, delete).
 //!
 //! An item is a single vCard ([RFC 6350]) or iCalendar ([RFC 5545])
 //! file, as laid out by the [vdir specification]. The coroutine
@@ -40,8 +40,45 @@ pub(crate) const ICS: &str = "ics";
 /// or a metadata file.
 pub(crate) const TMP: &str = "tmp";
 
-/// Number of random bytes an item's temporary file name is built from.
+/// Number of random bytes a temporary file name is built from.
 pub(crate) const TMP_LEN: usize = 8;
+
+/// Number of random bytes a fresh UUIDv4 id is built from.
+pub(crate) const UUID_LEN: usize = 16;
+
+/// The random bytes an operation writing a file names its files after:
+/// its temporary files, and the item itself when a store is given no id.
+///
+/// Randomness is given to the coroutine before it runs: the core asks for
+/// none, so the same bytes give the same names. [`VdirRandom::draw`]
+/// takes them from the system entropy source (`std` feature).
+///
+/// Each operation needs fresh bytes: reused, they name the files of an
+/// earlier operation, and the operation fails, a store minting its id
+/// finding the item minted first and a write finding a temporary file
+/// still there. There is no default, which would be such a reuse.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct VdirRandom {
+    /// The bytes of the temporary file names, written as lowercase
+    /// hexadecimal digits.
+    pub tmp: [u8; TMP_LEN],
+    /// The bytes of a minted id, formatted as a UUIDv4; unused when the
+    /// caller gives the id.
+    pub id: [u8; UUID_LEN],
+}
+
+#[cfg(feature = "std")]
+impl VdirRandom {
+    /// Draws the bytes of the next names from the system entropy
+    /// source.
+    pub fn draw() -> Result<Self, getrandom::Error> {
+        let mut tmp = [0; TMP_LEN];
+        let mut id = [0; UUID_LEN];
+        getrandom::fill(&mut tmp)?;
+        getrandom::fill(&mut id)?;
+        Ok(Self { tmp, id })
+    }
+}
 
 /// Kind of a Vdir item.
 ///

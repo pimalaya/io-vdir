@@ -1,174 +1,94 @@
 //! I/O-free coroutine deleting a Vdir item by its ID.
 //!
-//! Locates the item file via [`VdirItemLocate`], then removes it.
+//! Locates the item file via [`vdir_item_locate`], then removes it.
+//!
+//! [`vdir_item_locate`]: crate::item::locate::vdir_item_locate
 //!
 //! # Example
 //!
 //! ```rust,no_run
-//! use std::fs;
+//! use io_vdir::{
+//!     client::{VdirClient, VdirClientStd},
+//!     path::VdirPath,
+//! };
 //!
-//! use io_vdir::{coroutine::*, item::delete::*};
-//!
-//! let opts = VdirItemDeleteOptions::default();
-//! let mut coroutine = VdirItemDelete::new("/tmp/vdir/contacts", "alice", opts);
-//! let mut arg = None;
-//!
-//! loop {
-//!     match coroutine.resume(arg.take()) {
-//!         VdirCoroutineState::Yielded(VdirYield::WantsFileExists(paths)) => {
-//!             let map = paths
-//!                 .into_iter()
-//!                 .map(|p| {
-//!                     let ok = fs::metadata(p.as_str()).map(|m| m.is_file()).unwrap_or(false);
-//!                     (p, ok)
-//!                 })
-//!                 .collect();
-//!             arg = Some(VdirReply::FileExists(map));
-//!         }
-//!         VdirCoroutineState::Yielded(VdirYield::WantsFileRemove(paths)) => {
-//!             for path in paths {
-//!                 fs::remove_file(path.as_str()).unwrap();
-//!             }
-//!             arg = Some(VdirReply::FileRemove);
-//!         }
-//!         VdirCoroutineState::Complete(Ok(())) => break,
-//!         VdirCoroutineState::Complete(Err(err)) => panic!("{err}"),
-//!         state => panic!("unexpected state {state:?}"),
-//!     }
-//! }
+//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! let contacts = VdirPath::from("/tmp/vdir/contacts");
+//! client.item_delete(&contacts, "alice").unwrap();
 //! ```
 
-use core::fmt;
-
-use alloc::{collections::BTreeSet, string::ToString};
-
+use io_free::io::Io;
 use thiserror::Error;
 
-use crate::{coroutine::*, item::locate::*, path::VdirPath, vdir_try};
+use crate::{
+    coroutine::{VdirFsError, VdirIo, file_remove},
+    item::locate::*,
+    path::VdirPath,
+};
 
-/// Failure causes during a [`VdirItemDelete`] step.
+/// Failure causes of [`vdir_item_delete`].
 #[derive(Clone, Debug, Error)]
 pub enum VdirItemDeleteError {
-    /// The driver fed back a reply that does not match the pending
-    /// request.
-    #[error("Vdir item delete failed: unexpected arg {0:?}")]
-    UnexpectedArg(Option<VdirReply>),
-
     /// The inner locate coroutine failed.
     #[error(transparent)]
     Locate(#[from] VdirItemLocateError),
+
+    /// The removal failed.
+    #[error(transparent)]
+    Fs(#[from] VdirFsError),
 }
 
-/// Options for [`VdirItemDelete::new`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct VdirItemDeleteOptions {}
-
-/// Locates a Vdir item by its ID and removes it.
-#[derive(Debug)]
-pub struct VdirItemDelete {
-    state: State,
-    #[allow(dead_code)]
-    opts: VdirItemDeleteOptions,
-}
-
-impl VdirItemDelete {
-    /// Creates a new coroutine that will delete item `id` from
-    /// `collection`.
-    pub fn new(
-        collection: impl Into<VdirPath>,
-        id: impl ToString,
-        opts: VdirItemDeleteOptions,
-    ) -> Self {
-        Self {
-            opts,
-            state: State::Locate(VdirItemLocate::new(
-                collection,
-                id,
-                VdirItemLocateOptions::default(),
-            )),
-        }
-    }
-}
-
-impl VdirCoroutine for VdirItemDelete {
-    type Yield = VdirYield;
-    type Return = Result<(), VdirItemDeleteError>;
-
-    fn resume(&mut self, arg: Option<VdirReply>) -> VdirCoroutineState<Self::Yield, Self::Return> {
-        match (&mut self.state, arg) {
-            (State::Locate(c), arg) => {
-                let out = vdir_try!(c, arg);
-                let paths = BTreeSet::from_iter([out.path]);
-                self.state = State::Remove;
-                VdirCoroutineState::Yielded(VdirYield::WantsFileRemove(paths))
-            }
-            (State::Remove, Some(VdirReply::FileRemove)) => VdirCoroutineState::Complete(Ok(())),
-            (_, arg) => {
-                let err = VdirItemDeleteError::UnexpectedArg(arg);
-                VdirCoroutineState::Complete(Err(err))
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
-enum State {
-    Locate(VdirItemLocate),
-    Remove,
-}
-
-impl fmt::Display for State {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Locate(_) => f.write_str("locate item"),
-            Self::Remove => f.write_str("remove item"),
-        }
-    }
+/// Locates the item `id` in `collection` and removes its file, a file
+/// gone in between counting as removed.
+pub async fn vdir_item_delete<V: VdirIo>(
+    io: Io<V>,
+    collection: &VdirPath,
+    id: &str,
+) -> Result<(), VdirItemDeleteError> {
+    let located = vdir_item_locate(io, collection, id).await?;
+    file_remove(io, &located.path).await?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::collections::BTreeMap;
+    use io_free::fs::{Fs, FsError, FsKind};
 
-    use super::*;
+    use crate::{coroutine::script::*, item::delete::*};
+
+    const IO: Io<Fs> = Io::new();
 
     #[test]
     fn removes_located_item() {
-        let mut cor =
-            VdirItemDelete::new("root/contacts", "alice", VdirItemDeleteOptions::default());
+        let contacts = VdirPath::from("root/contacts");
+        let steps = [
+            Ask::meta("root/contacts/alice.vcf").then(Reply::Kind(FsKind::File)),
+            Ask::file_remove("root/contacts/alice.vcf").done(),
+        ];
 
-        match cor.resume(None) {
-            VdirCoroutineState::Yielded(VdirYield::WantsFileExists(_)) => {}
-            state => panic!("expected WantsFileExists, got {state:?}"),
-        }
+        script(vdir_item_delete(IO, &contacts, "alice"), &steps).unwrap();
+    }
 
-        let vcf = VdirPath::from("root/contacts/alice.vcf");
-        let mut exists = BTreeMap::new();
-        exists.insert(vcf.clone(), true);
-        exists.insert(VdirPath::from("root/contacts/alice.ics"), false);
+    #[test]
+    fn a_file_gone_after_its_lookup_is_removed() {
+        let contacts = VdirPath::from("root/contacts");
+        let steps = [
+            Ask::meta("root/contacts/alice.vcf").then(Reply::Kind(FsKind::File)),
+            Ask::file_remove("root/contacts/alice.vcf").fail(FsError::NotFound),
+        ];
 
-        let paths = match cor.resume(Some(VdirReply::FileExists(exists))) {
-            VdirCoroutineState::Yielded(VdirYield::WantsFileRemove(paths)) => paths,
-            state => panic!("expected WantsFileRemove, got {state:?}"),
-        };
-        assert!(paths.contains(&vcf));
-
-        match cor.resume(Some(VdirReply::FileRemove)) {
-            VdirCoroutineState::Complete(Ok(())) => {}
-            state => panic!("expected Complete(Ok), got {state:?}"),
-        }
+        script(vdir_item_delete(IO, &contacts, "alice"), &steps).unwrap();
     }
 
     #[test]
     fn locate_error_is_forwarded() {
-        let mut cor =
-            VdirItemDelete::new("root/contacts", "alice", VdirItemDeleteOptions::default());
-        let _ = cor.resume(None);
+        let contacts = VdirPath::from("root/contacts");
+        let steps = [
+            Ask::meta("root/contacts/alice.vcf").fail(FsError::NotFound),
+            Ask::meta("root/contacts/alice.ics").fail(FsError::NotFound),
+        ];
 
-        let err = match cor.resume(Some(VdirReply::DirCreate)) {
-            VdirCoroutineState::Complete(Err(err)) => err,
-            state => panic!("expected Complete(Err), got {state:?}"),
-        };
-        assert!(matches!(err, VdirItemDeleteError::Locate(_)));
+        let err = script(vdir_item_delete(IO, &contacts, "alice"), &steps).unwrap_err();
+        assert!(matches!(err, VdirItemDeleteError::Locate(_)), "{err:?}");
     }
 }
