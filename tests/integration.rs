@@ -5,10 +5,14 @@
 
 use std::{collections::BTreeSet, fs, path::Path};
 
-use io_free::fs::FsError;
+use io_free::{
+    fs::{Fs, FsError},
+    io::Io,
+};
 use io_vdir::{
     client::{VdirClient, VdirClientError, VdirClientStd},
     collection::{VdirCollection, list::VdirCollectionListError},
+    coroutine::VdirFsError,
     item::{
         VdirItem, VdirItemEntry, VdirItemKind, list::VdirItemListError, read::VdirItemReadError,
         store::*,
@@ -653,4 +657,68 @@ fn a_stray_metadata_tmp_file_is_neither_item_nor_metadata() {
     let entries = listed(&mut client, &contacts);
     let ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
     assert_eq!(ids, ["alice"]);
+}
+
+/// Asks for a file flush then a directory flush of `missing` under
+/// `root`, which nothing is at.
+async fn flushes(io: Io<Fs>, root: &VdirPath) -> Result<(), VdirFsError> {
+    let path = root.join("missing");
+    let fail = |err| VdirFsError::new(path.clone(), err);
+
+    io.file_sync(path.as_str()).await.map_err(fail)?;
+    io.dir_sync(path.as_str()).await.map_err(fail)?;
+    Ok(())
+}
+
+#[test]
+fn skip_sync_acknowledges_the_flushes_without_touching_the_path() {
+    let dir = tempdir().expect("create tempdir");
+    let (mut client, _) = seeded(&dir, &[]);
+    let root = client.root.clone();
+
+    match client.run(flushes(io_vdir::client::IO, &root)) {
+        Err(VdirClientError::Fs(err)) => {
+            assert_eq!(err.path, root.join("missing"));
+            assert!(matches!(err.err, FsError::NotFound), "{err:?}");
+        }
+        other => panic!("expected a flush of a missing path to fail, got {other:?}"),
+    }
+
+    client.skip_sync = true;
+    client
+        .run(flushes(io_vdir::client::IO, &root))
+        .expect("flushes acknowledged");
+}
+
+#[test]
+fn writes_complete_with_and_without_the_flushes() {
+    for skip_sync in [false, true] {
+        let dir = tempdir().expect("create tempdir");
+        let (mut client, contacts) = seeded(&dir, &[]);
+        client.skip_sync = skip_sync;
+
+        let mut collection = VdirCollection::from_path(contacts.clone());
+        collection.display_name = Some("Contacts".into());
+        client
+            .collection_create(&collection)
+            .expect("create contacts");
+
+        let kind = VdirItemKind::Vcard;
+        let contents = b"BEGIN:VCARD\r\nEND:VCARD\r\n".to_vec();
+        let out = client
+            .item_store(&contacts, Some("alice"), kind, contents.clone(), REPLACE)
+            .expect("store alice");
+        assert_eq!(fs::read(out.path.as_str()).unwrap(), contents);
+
+        let work = client.root.join("work");
+        client
+            .collection_create(&VdirCollection::from_path(work.clone()))
+            .expect("create work");
+        client
+            .item_copy(&contacts, &work, "alice")
+            .expect("copy alice");
+
+        assert_eq!(file_names(&contacts), ["alice.vcf", "displayname"]);
+        assert_eq!(file_names(&work), ["alice.vcf"]);
+    }
 }

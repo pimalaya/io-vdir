@@ -3,9 +3,10 @@
 //! The coroutine is given a [`VdirRandom`] before it runs: its `tmp`
 //! bytes name the temporary file, and its `id` bytes, formatted as a
 //! UUIDv4 string, name the item when no id is supplied. The item is
-//! written to `<collection>/<id>.<ext>.<random>.tmp` first, then
-//! renamed onto `<collection>/<id>.<ext>`. Use the same coroutine for
-//! create and update.
+//! written to `<collection>/<id>.<ext>.<random>.tmp` first and flushed,
+//! then renamed onto `<collection>/<id>.<ext>` and the collection
+//! flushed, so a store reported done survives a power cut. Use the same
+//! coroutine for create and update.
 //!
 //! By default any existing file at the final path is replaced;
 //! [`VdirItemStoreMode`] makes the store conditional instead. A minted id
@@ -47,8 +48,8 @@ use log::debug;
 
 use crate::{
     coroutine::{
-        VdirFileMeta, VdirFsError, VdirIo, file_meta, path_free, tmp_create, tmp_discard,
-        tmp_rename, tmp_write,
+        VdirFileMeta, VdirFsError, VdirIo, dir_sync, file_meta, path_free, tmp_create, tmp_discard,
+        tmp_rename, tmp_sync, tmp_write,
     },
     item::{UUID_LEN, VdirItemKind, VdirRandom, build_paths, push_hex},
     path::{VdirPath, is_stem},
@@ -134,14 +135,17 @@ pub enum VdirItemStoreMode {
 ///
 /// The temporary file is first created empty, only when none is there,
 /// a missing collection directory created then (once), and the contents
-/// written into it, handed to the host without a copy; a write failing
-/// removes it. The final name is stat'd next when the id was minted,
-/// whatever the mode, or the store is conditional: a minted id is new,
-/// so anything under its name fails the store with
+/// written into it, handed to the host without a copy, then flushed; a
+/// write or a flush failing removes it. The final name is stat'd next
+/// when the id was minted, whatever the mode, or the store is
+/// conditional: a minted id is new, so anything under its name fails the
+/// store with
 /// [`FsError::AlreadyExists`](io_free::fs::FsError::AlreadyExists) naming
 /// it, and a refused store removes the temporary file. The rename then
-/// publishes the item, a rename failing removing the temporary file.
-/// Each store needs a `random` given to no other operation.
+/// publishes the item, a rename failing removing the temporary file, and
+/// `collection` is flushed last: that flush failing fails the store
+/// naming `collection`, the item in place. Each store needs a `random`
+/// given to no other operation.
 pub async fn vdir_item_store<V: VdirIo>(
     io: Io<V>,
     collection: &VdirPath,
@@ -162,6 +166,7 @@ pub async fn vdir_item_store<V: VdirIo>(
 
     tmp_create(io, Some(collection), &tmp_path).await?;
     tmp_write(io, &tmp_path, contents).await?;
+    tmp_sync(io, &tmp_path).await?;
 
     if let Some(err) = refusal(io, &final_path, &id, minted, mode).await? {
         tmp_discard(io, &tmp_path).await?;
@@ -169,6 +174,7 @@ pub async fn vdir_item_store<V: VdirIo>(
     }
 
     tmp_rename(io, &tmp_path, &final_path).await?;
+    dir_sync(io, collection).await?;
 
     debug!("stored item {id} at {final_path}");
     Ok(VdirItemStoreOutput {
@@ -245,6 +251,7 @@ mod tests {
 
     const TMP: &str = "root/contacts/alice.vcf.abababababababab.tmp";
     const FINAL: &str = "root/contacts/alice.vcf";
+    const CONTACTS: &str = "root/contacts";
 
     /// Stores `BEGIN:VCARD` as `id` into the contacts, as `mode` says,
     /// answered `steps`.
@@ -261,22 +268,81 @@ mod tests {
         script(coroutine, steps)
     }
 
-    /// The steps staging `BEGIN:VCARD` into the temporary file of alice.
-    fn staging() -> [Step; 2] {
+    /// The steps staging `BEGIN:VCARD` into the temporary file of alice,
+    /// flushed.
+    fn staging() -> [Step; 3] {
         [
             Ask::file_create(TMP).done(),
             Ask::file_write(TMP, b"BEGIN:VCARD").done(),
+            Ask::file_sync(TMP).done(),
         ]
     }
 
     #[test]
-    fn supplied_id_is_staged_then_renamed() {
-        let [create, write] = staging();
-        let steps = [create, write, Ask::rename(TMP, FINAL).done()];
+    fn supplied_id_is_staged_flushed_then_renamed_and_its_directory_flushed() {
+        let steps = [
+            Ask::file_create(TMP).done(),
+            Ask::file_write(TMP, b"BEGIN:VCARD").done(),
+            Ask::file_sync(TMP).done(),
+            Ask::rename(TMP, FINAL).done(),
+            Ask::dir_sync(CONTACTS).done(),
+        ];
 
         let out = store(Some("alice"), VdirItemStoreMode::Replace, &steps).unwrap();
         assert_eq!(out.id, "alice");
         assert_eq!(out.path.as_str(), FINAL);
+    }
+
+    #[test]
+    fn a_file_flush_failing_removes_the_temporary_file() {
+        let steps = [
+            Ask::file_create(TMP).done(),
+            Ask::file_write(TMP, b"BEGIN:VCARD").done(),
+            Ask::file_sync(TMP).fail(FsError::PermissionDenied),
+            Ask::file_remove(TMP).done(),
+        ];
+
+        let err = store(Some("alice"), VdirItemStoreMode::Replace, &steps).unwrap_err();
+        let VdirItemStoreError::Fs(err) = err else {
+            panic!("expected a filesystem error, got {err:?}");
+        };
+        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
+        assert_eq!(err.path.as_str(), TMP);
+    }
+
+    #[test]
+    fn an_interrupted_file_flush_leaves_the_temporary_file() {
+        let steps = [
+            Ask::file_create(TMP).done(),
+            Ask::file_write(TMP, b"BEGIN:VCARD").done(),
+            Ask::file_sync(TMP).fail(FsError::Interrupted),
+        ];
+
+        let err = store(Some("alice"), VdirItemStoreMode::Replace, &steps).unwrap_err();
+        let VdirItemStoreError::Fs(err) = err else {
+            panic!("expected a filesystem error, got {err:?}");
+        };
+        assert!(err.is_interrupted(), "{err:?}");
+        assert_eq!(err.path.as_str(), TMP);
+    }
+
+    #[test]
+    fn a_directory_flush_failing_fails_the_store_naming_the_directory() {
+        let [create, write, sync] = staging();
+        let steps = [
+            create,
+            write,
+            sync,
+            Ask::rename(TMP, FINAL).done(),
+            Ask::dir_sync(CONTACTS).fail(FsError::PermissionDenied),
+        ];
+
+        let err = store(Some("alice"), VdirItemStoreMode::Replace, &steps).unwrap_err();
+        let VdirItemStoreError::Fs(err) = err else {
+            panic!("expected a filesystem error, got {err:?}");
+        };
+        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
+        assert_eq!(err.path.as_str(), CONTACTS);
     }
 
     #[test]
@@ -287,8 +353,10 @@ mod tests {
         let steps = [
             Ask::file_create(&tmp).done(),
             Ask::file_write(&tmp, b"BEGIN:VCARD").done(),
+            Ask::file_sync(&tmp).done(),
             Ask::meta(&path).fail(FsError::NotFound),
             Ask::rename(&tmp, &path).done(),
+            Ask::dir_sync(CONTACTS).done(),
         ];
 
         let out = store(None, VdirItemStoreMode::Replace, &steps).unwrap();
@@ -335,10 +403,12 @@ mod tests {
     fn a_missing_collection_is_created_and_the_creation_asked_again() {
         let steps = [
             Ask::file_create(TMP).fail(FsError::NotFound),
-            Ask::dir_create("root/contacts").done(),
+            Ask::dir_create(CONTACTS).done(),
             Ask::file_create(TMP).done(),
             Ask::file_write(TMP, b"BEGIN:VCARD").done(),
+            Ask::file_sync(TMP).done(),
             Ask::rename(TMP, FINAL).done(),
+            Ask::dir_sync(CONTACTS).done(),
         ];
 
         store(Some("alice"), VdirItemStoreMode::Replace, &steps).unwrap();
@@ -382,10 +452,11 @@ mod tests {
 
     #[test]
     fn if_absent_refuses_an_existing_item() {
-        let [create, write] = staging();
+        let [create, write, sync] = staging();
         let steps = [
             create,
             write,
+            sync,
             Ask::meta(FINAL).then(file(11, 1)),
             Ask::file_remove(TMP).done(),
         ];
@@ -396,12 +467,14 @@ mod tests {
 
     #[test]
     fn if_absent_stores_a_missing_item() {
-        let [create, write] = staging();
+        let [create, write, sync] = staging();
         let steps = [
             create,
             write,
+            sync,
             Ask::meta(FINAL).fail(FsError::NotFound),
             Ask::rename(TMP, FINAL).done(),
+            Ask::dir_sync(CONTACTS).done(),
         ];
 
         store(Some("alice"), VdirItemStoreMode::IfAbsent, &steps).unwrap();
@@ -414,12 +487,14 @@ mod tests {
             mtime_secs: 1,
             ..Default::default()
         };
-        let [create, write] = staging();
+        let [create, write, sync] = staging();
         let steps = [
             create,
             write,
+            sync,
             Ask::meta(FINAL).then(file(11, 1)),
             Ask::rename(TMP, FINAL).done(),
+            Ask::dir_sync(CONTACTS).done(),
         ];
 
         store(Some("alice"), VdirItemStoreMode::IfUnchanged(read), &steps).unwrap();
@@ -438,10 +513,11 @@ mod tests {
             Reply::Fail(FsError::NotFound),
             Reply::Kind(FsKind::Dir),
         ] {
-            let [create, write] = staging();
+            let [create, write, sync] = staging();
             let steps = [
                 create,
                 write,
+                sync,
                 Ask::meta(FINAL).then(found),
                 Ask::file_remove(TMP).done(),
             ];
@@ -456,10 +532,11 @@ mod tests {
 
     #[test]
     fn a_refused_store_keeps_its_cause_when_its_temporary_file_stays() {
-        let [create, write] = staging();
+        let [create, write, sync] = staging();
         let steps = [
             create,
             write,
+            sync,
             Ask::meta(FINAL).then(file(11, 1)),
             Ask::file_remove(TMP).fail(FsError::PermissionDenied),
         ];
@@ -492,6 +569,7 @@ mod tests {
             let steps = [
                 Ask::file_create(&tmp).done(),
                 Ask::file_write(&tmp, b"BEGIN:VCARD").done(),
+                Ask::file_sync(&tmp).done(),
                 Ask::meta(&path).then(found),
                 Ask::file_remove(&tmp).done(),
             ];
@@ -507,10 +585,11 @@ mod tests {
 
     #[test]
     fn a_failed_rename_removes_the_temporary_file() {
-        let [create, write] = staging();
+        let [create, write, sync] = staging();
         let steps = [
             create,
             write,
+            sync,
             Ask::rename(TMP, FINAL).fail(FsError::PermissionDenied),
             Ask::file_remove(TMP).done(),
         ];
@@ -525,10 +604,11 @@ mod tests {
 
     #[test]
     fn an_interrupted_rename_leaves_the_temporary_file() {
-        let [create, write] = staging();
+        let [create, write, sync] = staging();
         let steps = [
             create,
             write,
+            sync,
             Ask::rename(TMP, FINAL).fail(FsError::Interrupted),
         ];
 

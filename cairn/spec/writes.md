@@ -12,7 +12,7 @@ How bytes reach a collection: what a reader may observe while a write is in flig
 
 Every file entering a vdir SHALL be written to a temporary sibling carrying the `.tmp` extension and renamed onto its final name: an item written from a caller's bytes, an item copied from another collection, and a metadata file written by a collection create or update alike. A reader listing the collection SHALL never observe a name it recognises as an item or a metadata file until every byte behind that name is there. The vdir format asks for exactly this, since it has no other way to keep a reader from seeing half a file.
 
-The temporary name of an item SHALL be built from the `tmp` bytes of the `VdirRandom` the operation is given, `<id>.<ext>.<random>.tmp`, so two writers of one id given distinct bytes never share a temporary file. The temporary item file SHALL first be created empty with `FsFileWriteMode::CreateNew`, a file there failing the operation with `AlreadyExists` naming it, so a write never replaces a file it did not create; then a store SHALL write its bytes into it with `FsFileWriteMode::Create`, handed to the host without a copy, and a copy SHALL copy the source over it. A write, a copy or a rename failing but for an interruption SHALL remove the temporary file, the operation failing with that error. A store into a collection whose directory is missing SHALL create it, with its missing parents, only after the creation of its empty file failed with `NotFound`, then create that file again; a copy into a missing collection fails. A writer that dies leaves its own temporary file behind, which no later write reuses or removes.
+The temporary name of an item SHALL be built from the `tmp` bytes of the `VdirRandom` the operation is given, `<id>.<ext>.<random>.tmp`, so two writers of one id given distinct bytes never share a temporary file. The temporary item file SHALL first be created empty with `FsFileWriteMode::CreateNew`, a file there failing the operation with `AlreadyExists` naming it, so a write never replaces a file it did not create; then a store SHALL write its bytes into it with `FsFileWriteMode::Create`, handed to the host without a copy, and a copy SHALL copy the source over it. A write, a copy, a flush of the temporary file or a rename failing but for an interruption SHALL remove the temporary file, the operation failing with that error. A store into a collection whose directory is missing SHALL create it, with its missing parents, only after the creation of its empty file failed with `NotFound`, then create that file again; a copy into a missing collection fails. A writer that dies leaves its own temporary file behind, which no later write reuses or removes.
 
 The temporary name of a metadata file SHALL be built from the same `tmp` bytes, `<name>.<random>.tmp` (`displayname.<random>.tmp`, `description.<random>.tmp`, `color.<random>.tmp`), and staged as an item is: created empty with `FsFileWriteMode::CreateNew`, a file or a symbolic link there failing the create or update with `AlreadyExists` naming it, then its value written into it with `FsFileWriteMode::Create`. Two writers of one collection given distinct bytes never share a temporary file, and none writes through a link another planted. A missing collection directory SHALL be created when that creation fails with `NotFound`, and the creation asked again. Every value is staged before the first rename; a failure but an interruption SHALL remove every temporary file written and not renamed yet. Neither listing takes a stray temporary metadata file for an item or a metadata file: its extension is `.tmp`, and a collection listing reads the metadata files by their names.
 
@@ -20,7 +20,7 @@ The temporary name of a metadata file SHALL be built from the same `tmp` bytes, 
 
 - GIVEN an item stored into a collection
 - WHEN the store completes
-- THEN `<id>.<ext>.<random>.tmp` was created empty, the bytes written into it, and it was renamed onto `<id>.<ext>`
+- THEN `<id>.<ext>.<random>.tmp` was created empty, the bytes written into it and flushed, and it was renamed onto `<id>.<ext>`
 
 #### Scenario: Two stores of one id at once
 
@@ -38,7 +38,7 @@ The temporary name of a metadata file SHALL be built from the same `tmp` bytes, 
 
 - GIVEN an item copied into another collection
 - WHEN the copy completes
-- THEN `<id>.<ext>.<random>.tmp` was created empty in the target, the bytes copied over it, and it was renamed onto `<id>.<ext>`, leaving no `.tmp` file behind
+- THEN `<id>.<ext>.<random>.tmp` was created empty in the target, the bytes copied over it and flushed, and it was renamed onto `<id>.<ext>`, leaving no `.tmp` file behind
 
 #### Scenario: A copy onto an item that already exists
 
@@ -69,6 +69,42 @@ The temporary name of a metadata file SHALL be built from the same `tmp` bytes, 
 - GIVEN a symbolic link to an item at the temporary name an update of the display name is given
 - WHEN the update runs
 - THEN it fails with `AlreadyExists` naming the link, and the item keeps its bytes
+
+### Requirement: A write reported done is flushed to stable storage
+
+A store, a copy, and a collection create or update writing a metadata file SHALL ask the host to flush each temporary file (`FsFileSync`) after its bytes are in and before its rename, and to flush the collection directory it was renamed into (`FsDirSync`) after the rename. A write reported done then survives a power cut, where staging alone covers a dying process: without the flushes the rename may reach the disk before the bytes behind it, and an empty item stands where a good one was. `VdirIo` SHALL hold both requests, and the coroutines SHALL always ask them: skipping is the host's choice.
+
+A store SHALL flush its temporary file before the probe of the final name, when it makes one, so the window between the probe and the rename is not widened by a flush: a store with nothing to probe is five requests, the creation, the write, the file flush, the rename and the directory flush. A copy is the same after its lookup, with `FsFileCopy` in place of the write, flushing the target collection. A collection create or update SHALL flush each temporary metadata file right after its write, rename them all, then flush the collection directory once; writing no value, it asks no flush.
+
+A flush of a temporary file failing but for an interruption SHALL remove that file, and in a create or an update every other temporary file written and not renamed yet, the operation failing with the flush's error naming the temporary file. A flush of the directory failing SHALL fail the operation naming the directory: every rename is done by then, so the item or the metadata files are in place and nothing is left to remove.
+
+An operation writing no byte SHALL ask no flush: a move, a delete, a collection rename or delete, the removal of a cleared metadata file, and the creation of a collection directory, by a create or by a store into a missing collection.
+
+`VdirClientStd` SHALL answer both requests with a sync of the file or directory, as pimalaya-stream's `FsHost` does; where the platform cannot flush a directory, or a read-only file, the request is acknowledged as it is. Flushing is the default and costs two flushes per item written, which a bulk import or a first synchronisation pays in full. With `VdirClientStd::skip_sync` set, the client SHALL acknowledge both requests without flushing, the coroutines still asking them: writes then run at the speed of the page cache and stay safe against a dying process, and a power cut may lose or truncate what was written shortly before it. The option suits a caller that can write again what was lost, and no other.
+
+#### Scenario: A stored item is flushed
+
+- GIVEN an item stored under an id the caller gives, whatever is there
+- WHEN the store runs
+- THEN the host is asked, in order, to create `<id>.<ext>.<random>.tmp` new and empty, write the item into it, flush it, rename it onto `<id>.<ext>` and flush the collection directory
+
+#### Scenario: A flush that fails
+
+- GIVEN a store whose flush of the temporary file the host fails
+- WHEN the store runs
+- THEN it fails with the flush's error naming the temporary file, which is removed, and no rename is asked
+
+#### Scenario: Updated metadata is flushed
+
+- GIVEN a collection updated with a display name and a description
+- WHEN the update runs
+- THEN each temporary file is created, written and flushed in turn, both are renamed, and the collection directory is flushed once
+
+#### Scenario: A bulk import with skip_sync
+
+- GIVEN a client whose `skip_sync` is set
+- WHEN an item is stored
+- THEN the same requests are made and the two flushes are acknowledged without touching the disk
 
 ### Requirement: Collection metadata is a desired state, not a patch
 

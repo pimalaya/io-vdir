@@ -2,8 +2,9 @@
 //!
 //! Writes each non-empty metadata field (`display_name`,
 //! `description`, `color`) to a temporary file named after random
-//! bytes, `<name>.<random>.tmp`, then renames it onto the canonical
-//! name; removes the file of every other field.
+//! bytes, `<name>.<random>.tmp`, flushes it, then renames it onto the
+//! canonical name and flushes the collection directory; removes the
+//! file of every other field.
 //!
 //! # Example
 //!
@@ -69,9 +70,10 @@ impl From<VdirFsError> for VdirCollectionUpdateError {
 /// Writes the metadata of `collection` to disk, as a desired state.
 ///
 /// Each non-empty field is written to a temporary file named after
-/// `random`, then every one is renamed into place; the file of a field
-/// absent or empty is removed after, a file already gone counting as
-/// removed. A missing collection directory is created before its first
+/// `random` and flushed, then every one is renamed into place and the
+/// collection directory flushed; the file of a field absent or empty is
+/// removed after, a file already gone counting as removed, and asks no
+/// flush. A missing collection directory is created before its first
 /// metadata file is written. A temporary file already there fails the
 /// update with
 /// [`FsError::AlreadyExists`](io_free::fs::FsError::AlreadyExists) naming
@@ -140,7 +142,9 @@ mod tests {
         let steps = [
             Ask::file_create(DISPLAYNAME_TMP).done(),
             Ask::file_write(DISPLAYNAME_TMP, b"Contacts").done(),
+            Ask::file_sync(DISPLAYNAME_TMP).done(),
             Ask::rename(DISPLAYNAME_TMP, "root/contacts/displayname").done(),
+            Ask::dir_sync("root/contacts").done(),
             Ask::file_remove("root/contacts/description").done(),
             Ask::file_remove("root/contacts/color").done(),
         ];
@@ -174,7 +178,9 @@ mod tests {
             Ask::dir_create("root/contacts").done(),
             Ask::file_create(COLOR_TMP).done(),
             Ask::file_write(COLOR_TMP, b"#3366ff").done(),
+            Ask::file_sync(COLOR_TMP).done(),
             Ask::rename(COLOR_TMP, "root/contacts/color").done(),
+            Ask::dir_sync("root/contacts").done(),
             Ask::file_remove("root/contacts/displayname").done(),
             Ask::file_remove("root/contacts/description").done(),
         ];
@@ -218,6 +224,7 @@ mod tests {
         let steps = [
             Ask::file_create(DISPLAYNAME_TMP).done(),
             Ask::file_write(DISPLAYNAME_TMP, b"Contacts").done(),
+            Ask::file_sync(DISPLAYNAME_TMP).done(),
             Ask::file_create(DESCRIPTION_TMP).done(),
             Ask::file_write(DESCRIPTION_TMP, b"Mine").fail(FsError::PermissionDenied),
             Ask::file_remove(DESCRIPTION_TMP).done(),
@@ -227,5 +234,50 @@ mod tests {
         let VdirCollectionUpdateError::Fs(err) = update(&collection, &steps).unwrap_err();
         assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
         assert_eq!(err.path.as_str(), DESCRIPTION_TMP);
+    }
+
+    #[test]
+    fn a_file_flush_failing_removes_every_temporary_file_written() {
+        let collection = VdirCollection {
+            path: VdirPath::from("root/contacts"),
+            display_name: Some("Contacts".into()),
+            description: Some("Mine".into()),
+            color: None,
+        };
+        let steps = [
+            Ask::file_create(DISPLAYNAME_TMP).done(),
+            Ask::file_write(DISPLAYNAME_TMP, b"Contacts").done(),
+            Ask::file_sync(DISPLAYNAME_TMP).done(),
+            Ask::file_create(DESCRIPTION_TMP).done(),
+            Ask::file_write(DESCRIPTION_TMP, b"Mine").done(),
+            Ask::file_sync(DESCRIPTION_TMP).fail(FsError::PermissionDenied),
+            Ask::file_remove(DESCRIPTION_TMP).done(),
+            Ask::file_remove(DISPLAYNAME_TMP).done(),
+        ];
+
+        let VdirCollectionUpdateError::Fs(err) = update(&collection, &steps).unwrap_err();
+        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
+        assert_eq!(err.path.as_str(), DESCRIPTION_TMP);
+    }
+
+    #[test]
+    fn a_directory_flush_failing_fails_naming_the_collection() {
+        let collection = VdirCollection {
+            path: VdirPath::from("root/contacts"),
+            display_name: Some("Contacts".into()),
+            description: None,
+            color: None,
+        };
+        let steps = [
+            Ask::file_create(DISPLAYNAME_TMP).done(),
+            Ask::file_write(DISPLAYNAME_TMP, b"Contacts").done(),
+            Ask::file_sync(DISPLAYNAME_TMP).done(),
+            Ask::rename(DISPLAYNAME_TMP, "root/contacts/displayname").done(),
+            Ask::dir_sync("root/contacts").fail(FsError::PermissionDenied),
+        ];
+
+        let VdirCollectionUpdateError::Fs(err) = update(&collection, &steps).unwrap_err();
+        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
+        assert_eq!(err.path.as_str(), "root/contacts");
     }
 }

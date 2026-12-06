@@ -28,9 +28,9 @@ use alloc::vec::Vec;
 
 use io_free::{
     fs::{
-        FsDirCreate, FsDirEntry, FsDirRead, FsDirRemove, FsError, FsFileCopy, FsFileRead,
-        FsFileRemove, FsFileWrite, FsFileWriteMode, FsFileWriteParams, FsKind, FsMeta, FsPathMeta,
-        FsPathRename,
+        FsDirCreate, FsDirEntry, FsDirRead, FsDirRemove, FsDirSync, FsError, FsFileCopy,
+        FsFileRead, FsFileRemove, FsFileSync, FsFileWrite, FsFileWriteMode, FsFileWriteParams,
+        FsKind, FsMeta, FsPathMeta, FsPathRename,
     },
     io::Io,
     vocab::Yields,
@@ -40,18 +40,19 @@ use log::warn;
 use crate::path::VdirPath;
 
 /// What every Vdir coroutine asks: io-free's filesystem requests but the
-/// ranged reads and writes, the truncation, the syncs and the
-/// canonicalization.
+/// ranged reads and writes, the truncation and the canonicalization.
 pub trait VdirIo:
     Yields<FsPathMeta>
     + Yields<FsPathRename>
     + Yields<FsDirRead>
     + Yields<FsDirCreate>
     + Yields<FsDirRemove>
+    + Yields<FsDirSync>
     + Yields<FsFileRead>
     + Yields<FsFileWrite>
     + Yields<FsFileRemove>
     + Yields<FsFileCopy>
+    + Yields<FsFileSync>
 {
 }
 
@@ -61,10 +62,12 @@ impl<V> VdirIo for V where
         + Yields<FsDirRead>
         + Yields<FsDirCreate>
         + Yields<FsDirRemove>
+        + Yields<FsDirSync>
         + Yields<FsFileRead>
         + Yields<FsFileWrite>
         + Yields<FsFileRemove>
         + Yields<FsFileCopy>
+        + Yields<FsFileSync>
 {
 }
 
@@ -254,6 +257,24 @@ pub(crate) async fn tmp_write<V: VdirIo>(
     Err(err)
 }
 
+/// Flushes `path`, the temporary file this operation wrote, to stable
+/// storage, so its bytes are there before a rename names them.
+///
+/// A flush failing but for an interruption removes the file, as
+/// [`tmp_discard`] does, before failing naming it.
+pub(crate) async fn tmp_sync<V: VdirIo>(io: Io<V>, path: &VdirPath) -> Result<(), VdirFsError> {
+    let err = match io.file_sync(path.as_str()).await {
+        Ok(()) => return Ok(()),
+        Err(err) => at(path)(err),
+    };
+
+    if !err.is_interrupted() {
+        tmp_discard(io, path).await?;
+    }
+
+    Err(err)
+}
+
 /// Fails with [`FsError::AlreadyExists`] naming `path` when something is
 /// there, symbolic links followed.
 ///
@@ -292,6 +313,15 @@ pub(crate) async fn tmp_rename<V: VdirIo>(
     }
 
     Err(err)
+}
+
+/// Flushes the directory `path` to stable storage, so the file a
+/// [`tmp_rename`] published in it is there after a power cut.
+///
+/// A flush failing fails naming the directory: the rename is done, so no
+/// temporary file is left to remove.
+pub(crate) async fn dir_sync<V: VdirIo>(io: Io<V>, path: &VdirPath) -> Result<(), VdirFsError> {
+    io.dir_sync(path.as_str()).await.map_err(at(path))
 }
 
 /// Removes `path`, the temporary file of a failed or refused write.

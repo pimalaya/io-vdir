@@ -446,6 +446,14 @@ vdir_client_methods! {
 pub struct VdirClientStd {
     /// The root the collections are listed under.
     pub root: VdirPath,
+    /// Acknowledge the sync requests without flushing anything.
+    ///
+    /// Off by default: a write reported done is on stable storage, at
+    /// the cost of a flush of each file written and one of its
+    /// collection. On, a bulk import runs at the speed of the page
+    /// cache, and a power cut may lose or truncate the items and the
+    /// metadata written shortly before it.
+    pub skip_sync: bool,
     host: pimalaya_stream::fs::FsHost,
 }
 
@@ -456,6 +464,7 @@ impl VdirClientStd {
     pub fn new(root: impl Into<VdirPath>) -> Self {
         Self {
             root: root.into(),
+            skip_sync: false,
             host: Default::default(),
         }
     }
@@ -472,6 +481,7 @@ impl VdirClient for VdirClientStd {
 
         use io_free::{
             buffer::ReadBuffer,
+            fs::{FsOutput, FsYield},
             pump::{Pump, PumpState},
         };
 
@@ -482,6 +492,14 @@ impl VdirClient for VdirClientStd {
         let output = loop {
             match pump.resume() {
                 PumpState::Complete(output) => break output,
+                PumpState::Yielded {
+                    request: FsYield::FileSync(_),
+                    answer,
+                } if self.skip_sync => answer.reply(FsOutput::FileSync(Ok(()))),
+                PumpState::Yielded {
+                    request: FsYield::DirSync(_),
+                    answer,
+                } if self.skip_sync => answer.reply(FsOutput::DirSync(Ok(()))),
                 PumpState::Yielded { request, answer } => self.host.answer(request, answer),
             }
         };

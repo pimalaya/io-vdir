@@ -18,7 +18,9 @@ use alloc::{string::String, vec::Vec};
 use io_free::io::Io;
 
 use crate::{
-    coroutine::{VdirFsError, VdirIo, tmp_create, tmp_discard, tmp_rename, tmp_write},
+    coroutine::{
+        VdirFsError, VdirIo, dir_sync, tmp_create, tmp_discard, tmp_rename, tmp_sync, tmp_write,
+    },
     item::{TMP, TMP_LEN, VdirRandom, push_hex},
     path::VdirPath,
 };
@@ -112,14 +114,15 @@ pub(crate) fn meta_tmp_path(dir: &VdirPath, name: &str, seed: [u8; TMP_LEN]) -> 
 
 /// Writes each `(name, value)` of `fields` as the metadata file `name`
 /// of `dir`, through a temporary file named after `random`, then renames
-/// them all into place.
+/// them all into place and flushes `dir`, once, when it wrote any.
 ///
 /// Each temporary file is created empty, only when none is there (a
-/// missing `dir` and its parents created then, once), and its value
-/// written into it, as [`vdir_item_store`] stages an item: no other
+/// missing `dir` and its parents created then, once), its value written
+/// into it and flushed, as [`vdir_item_store`] stages an item: no other
 /// writer's file, nor what a symbolic link there points to, is ever
 /// written. A failure but an interruption removes every temporary file
-/// written and not renamed yet before failing.
+/// written and not renamed yet before failing. The flush of `dir`
+/// failing fails naming it, every file in place.
 ///
 /// [`vdir_item_store`]: crate::item::store::vdir_item_store
 pub(crate) async fn meta_publish<V: VdirIo>(
@@ -138,7 +141,12 @@ pub(crate) async fn meta_publish<V: VdirIo>(
             Err(err) => Err(err),
         };
 
-        if let Err(err) = written {
+        let flushed = match written {
+            Ok(()) => tmp_sync(io, &tmp_path).await,
+            Err(err) => Err(err),
+        };
+
+        if let Err(err) = flushed {
             return meta_abort(io, &staged, err).await;
         }
 
@@ -151,7 +159,11 @@ pub(crate) async fn meta_publish<V: VdirIo>(
         }
     }
 
-    Ok(())
+    if staged.is_empty() {
+        return Ok(());
+    }
+
+    dir_sync(io, dir).await
 }
 
 /// Fails with `err`, removing the temporary files of `staged` first

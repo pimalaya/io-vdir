@@ -36,7 +36,7 @@ The random bytes a store, a copy, a collection create or a collection update nam
 
 ### Requirement: The client traits carry every operation
 
-`VdirClient` and `VdirClientAsync` SHALL carry every operation as a default method running one coroutine over io-free's `Fs` vocabulary through `run`, collections listed under the root `root` gives, drawing random bytes through `random` only for the operations that may write a file of their own (item store and copy, collection create and update). Both traits and `VdirClientError` SHALL build with the `client` feature alone, without `std`, getrandom or pimalaya-stream. `VdirClientStd`, under `std`, SHALL answer every request with pimalaya-stream's `FsHost` and draw the bytes with `VdirRandom::draw`.
+`VdirClient` and `VdirClientAsync` SHALL carry every operation as a default method running one coroutine over io-free's `Fs` vocabulary through `run`, collections listed under the root `root` gives, drawing random bytes through `random` only for the operations that may write a file of their own (item store and copy, collection create and update). Both traits and `VdirClientError` SHALL build with the `client` feature alone, without `std`, getrandom or pimalaya-stream. `VdirClientStd`, under `std`, SHALL answer every request with pimalaya-stream's `FsHost` and draw the bytes with `VdirRandom::draw`; with its `skip_sync` set it SHALL acknowledge the two flush requests itself, without flushing (see the writes capability).
 
 #### Scenario: A client of its own
 

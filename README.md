@@ -26,7 +26,7 @@ This library is composed of 3 feature-gated layers:
 - **Client traits**: a blocking and an async trait carrying every operation over one run method, for an application answering the filesystem its own way (requires `client` feature, no_std).
 - **Standard client**: a blocking client answering every request with the local filesystem through pimalaya-stream (requires `std` feature).
 - **Collections**: create, delete, list, rename and update collection directories, including the optional display name, description and color metadata markers.
-- **Items**: store, get, list, read, locate, copy, move and delete contact and calendar files, written atomically through a temporary file and a rename. A listing names the items with their stat and reads none, and a store can be made conditional on that stat.
+- **Items**: store, get, list, read, locate, copy, move and delete contact and calendar files, written atomically through a temporary file and a rename, flushed to stable storage unless the standard client is told to skip it. A listing names the items with their stat and reads none, and a store can be made conditional on that stat.
 
 > [!TIP]
 > Each layer is toggled through a cargo feature; the default set is listed in [Cargo.toml](./Cargo.toml) and on [docs.rs](https://docs.rs/crate/io-vdir/latest/features).

@@ -5,9 +5,10 @@
 //! the corresponding marker files.
 //!
 //! Each marker file lands on a temporary sibling named after random
-//! bytes, `<name>.<random>.tmp`, and is renamed into place, as
+//! bytes, `<name>.<random>.tmp`, is flushed and renamed into place, as
 //! [`vdir_collection_update`] writes them, so a reader scanning the new
-//! collection reads a whole value or no file at all.
+//! collection reads a whole value or no file at all. The collection
+//! directory is flushed after the renames.
 //!
 //! [`vdir_collection_update`]: crate::collection::update::vdir_collection_update
 //!
@@ -74,7 +75,8 @@ impl From<VdirFsError> for VdirCollectionCreateError {
 
 /// Creates the directory of `collection` and its missing parents, then
 /// writes each non-empty metadata field of it to a temporary file named
-/// after `random` and renames them all into place.
+/// after `random`, flushed, renames them all into place and flushes the
+/// directory when it wrote any.
 ///
 /// A collection directory already there is no failure: its metadata
 /// files are written over. A temporary file already there fails the
@@ -147,10 +149,13 @@ mod tests {
             Ask::dir_create("root/contacts").done(),
             Ask::file_create(DISPLAYNAME_TMP).done(),
             Ask::file_write(DISPLAYNAME_TMP, b"Contacts").done(),
+            Ask::file_sync(DISPLAYNAME_TMP).done(),
             Ask::file_create(COLOR_TMP).done(),
             Ask::file_write(COLOR_TMP, b"#3366ff").done(),
+            Ask::file_sync(COLOR_TMP).done(),
             Ask::rename(DISPLAYNAME_TMP, "root/contacts/displayname").done(),
             Ask::rename(COLOR_TMP, "root/contacts/color").done(),
+            Ask::dir_sync("root/contacts").done(),
         ];
 
         create(&collection, &steps).unwrap();
@@ -192,8 +197,10 @@ mod tests {
             Ask::dir_create("root/contacts").done(),
             Ask::file_create(DISPLAYNAME_TMP).done(),
             Ask::file_write(DISPLAYNAME_TMP, b"Contacts").done(),
+            Ask::file_sync(DISPLAYNAME_TMP).done(),
             Ask::file_create(COLOR_TMP).done(),
             Ask::file_write(COLOR_TMP, b"#3366ff").done(),
+            Ask::file_sync(COLOR_TMP).done(),
             Ask::rename(DISPLAYNAME_TMP, "root/contacts/displayname")
                 .fail(FsError::PermissionDenied),
             Ask::file_remove(DISPLAYNAME_TMP).done(),

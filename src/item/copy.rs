@@ -4,8 +4,9 @@
 //! the target collection keeping the same id and extension.
 //!
 //! The bytes land on a `.tmp` sibling of the target, named from random
-//! bytes, and one rename publishes them, as [`vdir_item_store`] writes
-//! its own. Keeping the id means the target name may already hold an
+//! bytes, are flushed, and one rename publishes them, the target
+//! collection flushed after it, as [`vdir_item_store`] writes its own.
+//! Keeping the id means the target name may already hold an
 //! item, and staging is what keeps that item whole until the copy is
 //! complete: it is replaced in one step or not at all.
 //!
@@ -31,7 +32,7 @@ use core::{error::Error, fmt};
 use io_free::io::Io;
 
 use crate::{
-    coroutine::{VdirFsError, VdirIo, at, tmp_create, tmp_discard, tmp_rename},
+    coroutine::{VdirFsError, VdirIo, at, dir_sync, tmp_create, tmp_discard, tmp_rename, tmp_sync},
     item::{VdirRandom, build_paths, locate::*},
     path::VdirPath,
 };
@@ -86,10 +87,12 @@ impl From<VdirFsError> for VdirItemCopyError {
 ///
 /// The temporary file is first created empty, only when none is there
 /// (a missing `target` fails the copy naming it), then the bytes are
-/// copied over it, a copy failing removing it and naming the source, and
-/// a rename publishes the item, replacing one stored under the id, a
-/// rename failing removing it. Each copy needs a `random` given to no
-/// other operation.
+/// copied over it, a copy failing removing it and naming the source,
+/// and flushed, a flush failing removing it. A rename publishes the
+/// item, replacing one stored under the id, a rename failing removing
+/// the temporary file, and `target` is flushed last: that flush failing
+/// fails the copy naming `target`, the item in place. Each copy needs a
+/// `random` given to no other operation.
 pub async fn vdir_item_copy<V: VdirIo>(
     io: Io<V>,
     source: &VdirPath,
@@ -111,7 +114,9 @@ pub async fn vdir_item_copy<V: VdirIo>(
         return Err(err.into());
     }
 
+    tmp_sync(io, &tmp_path).await?;
     tmp_rename(io, &tmp_path, &final_path).await?;
+    dir_sync(io, target).await?;
     Ok(())
 }
 
@@ -137,10 +142,49 @@ mod tests {
             Ask::meta("root/a/alice.vcf").then(Reply::Kind(FsKind::File)),
             Ask::file_create(STAGED).done(),
             Ask::file_copy("root/a/alice.vcf", STAGED).done(),
+            Ask::file_sync(STAGED).done(),
             Ask::rename(STAGED, "root/b/alice.vcf").done(),
+            Ask::dir_sync("root/b").done(),
         ];
 
         copy(&steps).unwrap();
+    }
+
+    #[test]
+    fn a_file_flush_failing_removes_its_tmp_file() {
+        let steps = [
+            Ask::meta("root/a/alice.vcf").then(Reply::Kind(FsKind::File)),
+            Ask::file_create(STAGED).done(),
+            Ask::file_copy("root/a/alice.vcf", STAGED).done(),
+            Ask::file_sync(STAGED).fail(FsError::PermissionDenied),
+            Ask::file_remove(STAGED).done(),
+        ];
+
+        let err = copy(&steps).unwrap_err();
+        let VdirItemCopyError::Fs(err) = err else {
+            panic!("expected a filesystem error, got {err:?}");
+        };
+        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
+        assert_eq!(err.path.as_str(), STAGED);
+    }
+
+    #[test]
+    fn a_directory_flush_failing_fails_the_copy_naming_the_target() {
+        let steps = [
+            Ask::meta("root/a/alice.vcf").then(Reply::Kind(FsKind::File)),
+            Ask::file_create(STAGED).done(),
+            Ask::file_copy("root/a/alice.vcf", STAGED).done(),
+            Ask::file_sync(STAGED).done(),
+            Ask::rename(STAGED, "root/b/alice.vcf").done(),
+            Ask::dir_sync("root/b").fail(FsError::PermissionDenied),
+        ];
+
+        let err = copy(&steps).unwrap_err();
+        let VdirItemCopyError::Fs(err) = err else {
+            panic!("expected a filesystem error, got {err:?}");
+        };
+        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
+        assert_eq!(err.path.as_str(), "root/b");
     }
 
     #[test]
@@ -192,6 +236,7 @@ mod tests {
             Ask::meta("root/a/alice.vcf").then(Reply::Kind(FsKind::File)),
             Ask::file_create(STAGED).done(),
             Ask::file_copy("root/a/alice.vcf", STAGED).done(),
+            Ask::file_sync(STAGED).done(),
             Ask::rename(STAGED, "root/b/alice.vcf").fail(FsError::PermissionDenied),
             Ask::file_remove(STAGED).done(),
         ];

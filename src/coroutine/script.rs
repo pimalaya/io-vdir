@@ -33,6 +33,8 @@ pub(crate) enum Ask {
     DirCreate(String),
     /// Recursive [`FsDirRemove`](io_free::fs::FsDirRemove) of this path.
     DirRemove(String),
+    /// [`FsDirSync`](io_free::fs::FsDirSync) of this path.
+    DirSync(String),
     /// [`FsFileRead`](io_free::fs::FsFileRead) of this path.
     FileRead(String),
     /// [`FsFileWrite`](io_free::fs::FsFileWrite) creating this path new
@@ -45,6 +47,8 @@ pub(crate) enum Ask {
     FileRemove(String),
     /// [`FsFileCopy`](io_free::fs::FsFileCopy) from, to.
     FileCopy(String, String),
+    /// [`FsFileSync`](io_free::fs::FsFileSync) of this path.
+    FileSync(String),
 }
 
 /// How the host answers a request.
@@ -126,6 +130,11 @@ impl Ask {
         Ask::DirRemove(path.into())
     }
 
+    /// [`Ask::DirSync`] of `path`.
+    pub(crate) fn dir_sync(path: &str) -> Ask {
+        Ask::DirSync(path.into())
+    }
+
     /// [`Ask::FileRead`] of `path`.
     pub(crate) fn file_read(path: &str) -> Ask {
         Ask::FileRead(path.into())
@@ -149,6 +158,11 @@ impl Ask {
     /// [`Ask::FileCopy`] of `from` to `to`.
     pub(crate) fn file_copy(from: &str, to: &str) -> Ask {
         Ask::FileCopy(from.into(), to.into())
+    }
+
+    /// [`Ask::FileSync`] of `path`.
+    pub(crate) fn file_sync(path: &str) -> Ask {
+        Ask::FileSync(path.into())
     }
 }
 
@@ -232,6 +246,7 @@ fn ask_of(request: FsYield) -> Ask {
             assert!(recursive, "a collection is removed whole");
             Ask::DirRemove(path)
         }
+        FsYield::DirSync(path) => Ask::DirSync(path),
         FsYield::FileRead(path) => Ask::FileRead(path),
         FsYield::FileWrite(FsFileWriteParams {
             path,
@@ -251,7 +266,8 @@ fn ask_of(request: FsYield) -> Ask {
         }
         FsYield::FileRemove(path) => Ask::FileRemove(path),
         FsYield::FileCopy(FsPathPair { from, to }) => Ask::FileCopy(from, to),
-        _ => panic!("a vdir coroutine asks no ranged, truncating, sync or canonical request"),
+        FsYield::FileSync(path) => Ask::FileSync(path),
+        _ => panic!("a vdir coroutine asks no ranged, truncating or canonical request"),
     }
 }
 
@@ -273,12 +289,14 @@ fn output_of(ask: &Ask, reply: Reply) -> FsOutput<'static> {
         (Ask::DirRead(_), Reply::Fail(err)) => FsOutput::DirRead(Err(err)),
         (Ask::DirCreate(_), reply) => FsOutput::DirCreate(unit(reply)),
         (Ask::DirRemove(_), reply) => FsOutput::DirRemove(unit(reply)),
+        (Ask::DirSync(_), reply) => FsOutput::DirSync(unit(reply)),
         (Ask::FileRead(_), Reply::Bytes(bytes)) => FsOutput::FileRead(Ok(bytes)),
         (Ask::FileRead(_), Reply::Fail(err)) => FsOutput::FileRead(Err(err)),
         (Ask::FileCreate(_) | Ask::FileWrite(..), reply) => FsOutput::FileWrite(unit(reply)),
         (Ask::FileRemove(_), reply) => FsOutput::FileRemove(unit(reply)),
         (Ask::FileCopy(..), Reply::Done) => FsOutput::FileCopy(Ok(0)),
         (Ask::FileCopy(..), Reply::Fail(err)) => FsOutput::FileCopy(Err(err)),
+        (Ask::FileSync(_), reply) => FsOutput::FileSync(unit(reply)),
         (ask, reply) => panic!("no reply {reply:?} to {ask:?}"),
     }
 }
