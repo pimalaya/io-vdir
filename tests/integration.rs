@@ -570,7 +570,7 @@ fn concurrent_metadata_updates_stage_on_distinct_files() {
     use core::pin::pin;
 
     use io_free::{
-        buffer::ReadBuffer,
+        buffer::ReadBufferNone,
         fs::{Fs, FsYield},
         pump::{Pump, PumpState},
     };
@@ -591,7 +591,7 @@ fn concurrent_metadata_updates_stage_on_distinct_files() {
     let random = VdirRandom::draw().expect("draw random bytes");
     let mut host = FsHost::default();
     let coroutine = pin!(vdir_collection_update(io_vdir::client::IO, &mine, &random));
-    let mut buffer = ReadBuffer::new(1, 1);
+    let mut buffer = ReadBufferNone::default();
     let mut pump = Pump::<Fs, _, _>::new(coroutine, &mut buffer);
     let mut other = None;
 

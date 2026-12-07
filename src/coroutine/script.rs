@@ -10,7 +10,7 @@ use core::{future::Future, pin::pin};
 use alloc::{string::String, vec::Vec};
 
 use io_free::{
-    buffer::ReadBuffer,
+    buffer::ReadBufferNone,
     fs::{
         Fs, FsDirEntry, FsDirRemoveParams, FsError, FsFileWriteMode, FsFileWriteParams, FsKind,
         FsMeta, FsOutput, FsPathPair, FsYield,
@@ -216,7 +216,7 @@ pub(crate) fn host<F: Future>(
     mut answer: impl FnMut(&Ask) -> Reply,
 ) -> Run<F::Output> {
     let coroutine = pin!(coroutine);
-    let mut buffer = ReadBuffer::new(1, 1);
+    let mut buffer = ReadBufferNone::default();
     let mut pump = Pump::<Fs, _, _>::new(coroutine, &mut buffer);
     let mut asks = Vec::new();
 

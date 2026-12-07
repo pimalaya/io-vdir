@@ -480,13 +480,13 @@ impl VdirClient for VdirClientStd {
         use core::pin::pin;
 
         use io_free::{
-            buffer::ReadBuffer,
+            buffer::ReadBufferNone,
             fs::{FsOutput, FsYield},
             pump::{Pump, PumpState},
         };
 
         let coroutine = pin!(coroutine);
-        let mut buffer = ReadBuffer::new(1, 1);
+        let mut buffer = ReadBufferNone::default();
         let mut pump = Pump::<Fs, _, _>::new(coroutine, &mut buffer);
 
         let output = loop {
