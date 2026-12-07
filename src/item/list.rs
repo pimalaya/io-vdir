@@ -1,3 +1,5 @@
+//! # Item list
+//!
 //! I/O-free coroutines listing the items of a Vdir collection.
 //!
 //! Regular files named `<id>.vcf` or `<id>.ics` are items; anything
@@ -11,11 +13,11 @@
 //! [`vdir_item_read`]: crate::item::read::vdir_item_read
 //! [`vdir_item_read_readable`]: crate::item::read::vdir_item_read_readable
 //!
-//! # Example
+//! ## Example
 //!
 //! ```rust,no_run
 //! use io_vdir::{
-//!     client::{VdirClient, VdirClientStd},
+//!     client::{VdirClient, std::VdirClientStd},
 //!     path::VdirPath,
 //! };
 //!
@@ -169,160 +171,4 @@ pub async fn vdir_item_list_read_readable<V: VdirIo>(
 ) -> Result<VdirItemReadOutput, VdirItemListError> {
     let entries: Vec<_> = vdir_item_list(io, collection).await?.into_iter().collect();
     Ok(vdir_item_read_readable(io, &entries).await?)
-}
-
-#[cfg(test)]
-mod tests {
-    use io_free::fs::{Fs, FsError, FsKind};
-
-    use crate::{
-        coroutine::{VdirFileMeta, script::*},
-        item::list::*,
-    };
-
-    const IO: Io<Fs> = Io::new();
-
-    fn contacts() -> VdirPath {
-        VdirPath::from("root/contacts")
-    }
-
-    #[test]
-    fn lists_vcf_and_ics_files_without_reading_them() {
-        let steps = [
-            Ask::dir_read("root/contacts").then(entries(&[
-                ("alice.vcf", FsKind::File),
-                (".bob.ics", FsKind::File),
-                ("displayname", FsKind::File),
-                ("alice.vcf.0011223344556677.tmp", FsKind::File),
-                ("displayname.0011223344556677.tmp", FsKind::File),
-            ])),
-            Ask::meta("root/contacts/alice.vcf").then(file(11, 1)),
-            Ask::meta("root/contacts/.bob.ics").then(file(11, 1)),
-        ];
-
-        let entries = script(vdir_item_list(IO, &contacts()), &steps).unwrap();
-
-        let meta = VdirFileMeta {
-            size: 11,
-            mtime_secs: 1,
-            ..Default::default()
-        };
-        let bob = VdirItemEntry {
-            id: ".bob".into(),
-            kind: VdirItemKind::Ical,
-            path: VdirPath::from("root/contacts/.bob.ics"),
-            meta,
-        };
-        let alice = VdirItemEntry {
-            id: "alice".into(),
-            kind: VdirItemKind::Vcard,
-            path: VdirPath::from("root/contacts/alice.vcf"),
-            meta,
-        };
-        assert_eq!(entries, BTreeSet::from_iter([bob, alice]));
-    }
-
-    #[test]
-    fn bare_extension_is_not_an_item() {
-        let steps = [
-            Ask::dir_read("root/contacts").then(entries(&[
-                ("alice.vcf", FsKind::File),
-                (".vcf", FsKind::File),
-                (".ics", FsKind::File),
-            ])),
-            Ask::meta("root/contacts/alice.vcf").then(file(11, 1)),
-        ];
-
-        let entries = script(vdir_item_list(IO, &contacts()), &steps).unwrap();
-        assert_eq!(entries.len(), 1);
-    }
-
-    #[test]
-    fn entry_that_is_not_a_file_is_skipped() {
-        let steps = [
-            Ask::dir_read("root/contacts").then(entries(&[
-                ("alice.vcf", FsKind::File),
-                ("folder.ics", FsKind::Dir),
-                ("dangling.vcf", FsKind::Missing),
-                ("gone.vcf", FsKind::File),
-                ("socket.vcf", FsKind::Other),
-            ])),
-            Ask::meta("root/contacts/alice.vcf").then(file(11, 1)),
-            Ask::meta("root/contacts/gone.vcf").fail(FsError::NotFound),
-        ];
-
-        let entries = script(vdir_item_list(IO, &contacts()), &steps).unwrap();
-        let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
-        assert_eq!(paths, ["root/contacts/alice.vcf"]);
-    }
-
-    #[test]
-    fn empty_collection_yields_no_items() {
-        let steps = [Ask::dir_read("root/contacts").then(entries(&[]))];
-
-        let items = script(vdir_item_list(IO, &contacts()), &steps).unwrap();
-        assert!(items.is_empty());
-    }
-
-    #[test]
-    fn a_missing_collection_yields_no_items() {
-        let steps = [
-            Ask::dir_read("root/contacts").fail(FsError::NotFound),
-            Ask::meta("root/contacts").fail(FsError::NotFound),
-        ];
-
-        let items = script(vdir_item_list(IO, &contacts()), &steps).unwrap();
-        assert!(items.is_empty());
-    }
-
-    #[test]
-    fn a_collection_path_that_is_no_directory_fails_naming_it() {
-        for found in [Reply::Kind(FsKind::File), Reply::Kind(FsKind::Other)] {
-            let steps = [
-                Ask::dir_read("root/contacts").fail(FsError::NotFound),
-                Ask::meta("root/contacts").then(found),
-            ];
-
-            let err = script(vdir_item_list(IO, &contacts()), &steps).unwrap_err();
-            assert!(
-                matches!(&err, VdirItemListError::NotDir(path) if *path == contacts()),
-                "{err:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_collection_path_that_cannot_be_probed_fails_naming_it() {
-        let steps = [
-            Ask::dir_read("root/contacts").fail(FsError::NotFound),
-            Ask::meta("root/contacts").fail(FsError::PermissionDenied),
-        ];
-
-        let err = script(vdir_item_list(IO, &contacts()), &steps).unwrap_err();
-        let VdirItemListError::Fs(err) = err else {
-            panic!("expected a filesystem error, got {err:?}");
-        };
-        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
-        assert_eq!(err.path, contacts());
-    }
-    #[test]
-    fn a_listing_costs_one_read_and_one_stat_per_item() {
-        let names: Vec<_> = (0..50).map(|i| format!("{i}.vcf")).collect();
-        let listed: Vec<_> = names
-            .iter()
-            .map(|name| (name.as_str(), FsKind::File))
-            .collect();
-
-        let run = host(vdir_item_list(IO, &contacts()), |ask| match ask {
-            Ask::DirRead(_) => entries(&listed),
-            _ => file(1, 1),
-        });
-        assert_eq!(run.output.unwrap().len(), 50);
-
-        let reads = run.asks.iter().filter(|ask| matches!(ask, Ask::DirRead(_)));
-        let stats = run.asks.iter().filter(|ask| matches!(ask, Ask::Meta(_)));
-        assert_eq!(reads.count(), 1);
-        assert_eq!(stats.count(), 50);
-        assert_eq!(run.asks.len(), 51, "a listing reads no item");
-    }
 }

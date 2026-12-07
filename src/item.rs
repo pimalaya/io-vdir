@@ -1,3 +1,5 @@
+//! # Vdir items
+//!
 //! Vdir items: the [`VdirItem`] handle, its [`VdirItemKind`] and the
 //! [`VdirItemEntry`] a listing names it by, the [`VdirRandom`] bytes a
 //! write names its files after, plus the I/O-free coroutines for the item

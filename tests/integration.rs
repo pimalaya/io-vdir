@@ -1,6 +1,6 @@
-//! End-to-end Vdir test flow.
+//! # End-to-end flow
 //!
-//! Drives the full [`VdirClientStd`] surface against a freshly created
+//! Drives the full `VdirClientStd` surface against a freshly created
 //! tempdir.
 
 use std::{collections::BTreeSet, fs, path::Path};
@@ -10,7 +10,7 @@ use io_free::{
     io::Io,
 };
 use io_vdir::{
-    client::{VdirClient, VdirClientError, VdirClientStd},
+    client::{VdirClient, error::VdirClientError, std::VdirClientStd},
     collection::{VdirCollection, list::VdirCollectionListError},
     coroutine::VdirFsError,
     item::{

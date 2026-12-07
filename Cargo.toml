@@ -28,6 +28,11 @@ path = "examples/std_store_item.rs"
 required-features = ["std"]
 
 [[test]]
+name = "client"
+path = "tests/client.rs"
+required-features = ["client"]
+
+[[test]]
 name = "integration"
 path = "tests/integration.rs"
 required-features = ["std"]

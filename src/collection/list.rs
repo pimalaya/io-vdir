@@ -1,3 +1,5 @@
+//! # Collection list
+//!
 //! I/O-free coroutine listing every Vdir collection directly under a
 //! root directory.
 //!
@@ -6,10 +8,10 @@
 //! marker files are loaded to populate the corresponding optional
 //! fields.
 //!
-//! # Example
+//! ## Example
 //!
 //! ```rust,no_run
-//! use io_vdir::client::{VdirClient, VdirClientStd};
+//! use io_vdir::client::{VdirClient, std::VdirClientStd};
 //!
 //! let mut client = VdirClientStd::new("/tmp/vdir");
 //! let collections = client.collection_list().unwrap();
@@ -143,127 +145,4 @@ async fn meta_read<V: VdirIo>(io: Io<V>, path: &VdirPath) -> Result<Option<Strin
 
     let value = String::from_utf8_lossy(&bytes).trim().to_string();
     Ok(Some(value).filter(|value| !value.is_empty()))
-}
-
-#[cfg(test)]
-mod tests {
-    use io_free::fs::{Fs, FsError, FsKind};
-
-    use crate::{collection::list::*, coroutine::script::*};
-
-    const IO: Io<Fs> = Io::new();
-
-    #[test]
-    fn empty_root_yields_no_collections() {
-        let root = VdirPath::from("root");
-        let steps = [Ask::dir_read("root").then(entries(&[]))];
-
-        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
-        assert!(collections.is_empty());
-    }
-
-    #[test]
-    fn a_missing_root_yields_no_collections() {
-        let root = VdirPath::from("root");
-        let steps = [
-            Ask::dir_read("root").fail(FsError::NotFound),
-            Ask::meta("root").fail(FsError::NotFound),
-        ];
-
-        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
-        assert!(collections.is_empty());
-    }
-
-    #[test]
-    fn a_root_that_is_no_directory_fails_naming_it() {
-        let root = VdirPath::from("root");
-        let steps = [
-            Ask::dir_read("root").fail(FsError::NotFound),
-            Ask::meta("root").then(Reply::Kind(FsKind::File)),
-        ];
-
-        let err = script(vdir_collection_list(IO, &root), &steps).unwrap_err();
-        assert!(
-            matches!(&err, VdirCollectionListError::NotDir(path) if *path == root),
-            "{err:?}"
-        );
-    }
-
-    #[test]
-    fn bare_collection_without_metadata() {
-        let root = VdirPath::from("root");
-        let steps = [
-            Ask::dir_read("root").then(entries(&[
-                ("contacts", FsKind::Dir),
-                ("file.vcf", FsKind::File),
-                ("dangling", FsKind::Missing),
-            ])),
-            Ask::file_read("root/contacts/displayname").fail(FsError::NotFound),
-            Ask::file_read("root/contacts/description").fail(FsError::NotFound),
-            Ask::file_read("root/contacts/color").fail(FsError::NotFound),
-        ];
-
-        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
-        assert_eq!(collections.len(), 1);
-        assert_eq!(collections.iter().next().unwrap().id(), "contacts");
-    }
-
-    #[test]
-    fn dotfiles_are_skipped() {
-        let root = VdirPath::from("root");
-        let steps = [Ask::dir_read("root").then(entries(&[(".hidden", FsKind::Dir)]))];
-
-        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
-        assert!(collections.is_empty());
-    }
-
-    #[test]
-    fn metadata_is_trimmed_and_white_space_is_no_value() {
-        let root = VdirPath::from("root");
-        let steps = [
-            Ask::dir_read("root").then(entries(&[("contacts", FsKind::Dir)])),
-            Ask::file_read("root/contacts/displayname").then(Reply::Bytes(b" Contacts\n".into())),
-            Ask::file_read("root/contacts/description").then(Reply::Bytes(b" \n".into())),
-            Ask::file_read("root/contacts/color").then(Reply::Bytes(b"#3366ff".into())),
-        ];
-
-        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
-        let contacts = collections.into_iter().next().unwrap();
-        assert_eq!(contacts.display_name.as_deref(), Some("Contacts"));
-        assert_eq!(contacts.description, None);
-        assert_eq!(contacts.color.as_deref(), Some("#3366ff"));
-    }
-
-    #[test]
-    fn a_metadata_name_that_is_no_file_gives_no_value() {
-        let root = VdirPath::from("root");
-        let err = || FsError::failed(core::fmt::Error);
-        let steps = [
-            Ask::dir_read("root").then(entries(&[("contacts", FsKind::Dir)])),
-            Ask::file_read("root/contacts/displayname").fail(err()),
-            Ask::meta("root/contacts/displayname").then(Reply::Kind(FsKind::Dir)),
-            Ask::file_read("root/contacts/description").fail(FsError::NotFound),
-            Ask::file_read("root/contacts/color").fail(FsError::NotFound),
-        ];
-
-        let collections = script(vdir_collection_list(IO, &root), &steps).unwrap();
-        assert_eq!(collections.into_iter().next().unwrap().display_name, None);
-    }
-
-    #[test]
-    fn an_unreadable_metadata_file_fails_the_listing_naming_it() {
-        let root = VdirPath::from("root");
-        let steps = [
-            Ask::dir_read("root").then(entries(&[("contacts", FsKind::Dir)])),
-            Ask::file_read("root/contacts/displayname").fail(FsError::PermissionDenied),
-            Ask::meta("root/contacts/displayname").then(Reply::Kind(FsKind::File)),
-        ];
-
-        let err = script(vdir_collection_list(IO, &root), &steps).unwrap_err();
-        let VdirCollectionListError::Fs(err) = err else {
-            panic!("expected a filesystem error, got {err:?}");
-        };
-        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
-        assert_eq!(err.path.as_str(), "root/contacts/displayname");
-    }
 }

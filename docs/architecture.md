@@ -12,9 +12,9 @@ The core is no_std and allocation-only, and asks no randomness: the bytes a stor
 
 ## Client traits and standard client
 
-The `client` feature adds `client::VdirClient` and `client::VdirClientAsync`: implement `run` (pump a coroutine against your filesystem), `root` and `random`, and inherit every operation, each one coroutine over io-free's `Fs` vocabulary. Both traits are written once by a macro and stay no_std.
+The `client` feature adds `client::VdirClient` and `client::VdirClientAsync`: implement `run` (pump a coroutine against your filesystem), `root` and `random`, and inherit every operation, each one coroutine over io-free's `Fs` vocabulary. Both traits are written once by a macro and stay no_std. Their error is `client::error::VdirClientError`.
 
-The `std` feature adds `client::VdirClientStd`, answering every request with pimalaya-stream's `FsHost` and drawing `VdirRandom` from the system entropy source. New item ids are formatted as UUIDv4 strings. Its `skip_sync` field, off by default, acknowledges the two flush requests without flushing, for a bulk import that can write again what a power cut lost.
+The `std` feature adds `client::std::VdirClientStd`, answering every request with pimalaya-stream's `FsHost` and drawing `VdirRandom` from the system entropy source. New item ids are formatted as UUIDv4 strings. Its `skip_sync` field, off by default, acknowledges the two flush requests without flushing, for a bulk import that can write again what a power cut lost.
 
 ## On-disk layout
 

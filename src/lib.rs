@@ -29,8 +29,9 @@
 //! runs over, the [`coroutine::VdirFsError`] naming a failed path and the
 //! [`coroutine::VdirFileMeta`] stat of an item. The [`client`] module
 //! (`client` feature) carries the [`client::VdirClient`] and
-//! [`client::VdirClientAsync`] traits spanning every operation, and
-//! their blocking implementation `VdirClientStd` (`std` feature).
+//! [`client::VdirClientAsync`] traits spanning every operation, their
+//! error in [`client::error`] and their blocking implementation in
+//! `client::std` (`std` feature).
 //!
 //! ## The coroutine contract
 //!

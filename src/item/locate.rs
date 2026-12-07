@@ -1,14 +1,16 @@
+//! # Item locate
+//!
 //! I/O-free coroutine locating a Vdir item file by its ID.
 //!
 //! Probes `<collection>/<id>.vcf`, then `<collection>/<id>.ics`. An id
 //! that is empty, or holds a NUL or a path separator, is refused before
 //! any request.
 //!
-//! # Example
+//! ## Example
 //!
 //! ```rust,no_run
 //! use io_vdir::{
-//!     client::{VdirClient, VdirClientStd},
+//!     client::{VdirClient, std::VdirClientStd},
 //!     path::VdirPath,
 //! };
 //!
@@ -100,96 +102,4 @@ pub async fn vdir_item_locate<V: VdirIo>(
     }
 
     Err(VdirItemLocateError::NotFound(id.to_string()))
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec::Vec;
-
-    use io_free::fs::{Fs, FsError, FsKind};
-
-    use crate::{
-        coroutine::script::*,
-        item::{list::*, locate::*},
-    };
-
-    const IO: Io<Fs> = Io::new();
-
-    fn contacts() -> VdirPath {
-        VdirPath::from("root/contacts")
-    }
-
-    #[test]
-    fn found_as_vcard_returns_ok() {
-        let steps = [Ask::meta("root/contacts/alice.vcf").then(Reply::Kind(FsKind::File))];
-
-        let out = script(vdir_item_locate(IO, &contacts(), "alice"), &steps).unwrap();
-        assert_eq!(out.path.as_str(), "root/contacts/alice.vcf");
-        assert_eq!(out.kind, VdirItemKind::Vcard);
-    }
-
-    #[test]
-    fn found_as_icalendar_after_the_vcard_probe() {
-        let steps = [
-            Ask::meta("root/contacts/alice.vcf").then(Reply::Kind(FsKind::Dir)),
-            Ask::meta("root/contacts/alice.ics").then(Reply::Kind(FsKind::File)),
-        ];
-
-        let out = script(vdir_item_locate(IO, &contacts(), "alice"), &steps).unwrap();
-        assert_eq!(out.path.as_str(), "root/contacts/alice.ics");
-        assert_eq!(out.kind, VdirItemKind::Ical);
-    }
-
-    #[test]
-    fn not_found_returns_error() {
-        let steps = [
-            Ask::meta("root/contacts/alice.vcf").fail(FsError::NotFound),
-            Ask::meta("root/contacts/alice.ics").fail(FsError::PermissionDenied),
-        ];
-
-        let err = script(vdir_item_locate(IO, &contacts(), "alice"), &steps).unwrap_err();
-        assert!(matches!(err, VdirItemLocateError::NotFound(_)), "{err:?}");
-    }
-
-    #[test]
-    fn an_interrupted_probe_fails() {
-        let steps = [Ask::meta("root/contacts/alice.vcf").fail(FsError::Interrupted)];
-
-        let err = script(vdir_item_locate(IO, &contacts(), "alice"), &steps).unwrap_err();
-        assert!(matches!(err, VdirItemLocateError::Fs(err) if err.is_interrupted()));
-    }
-
-    #[test]
-    fn every_listed_id_is_located() {
-        let names = [".alice.vcf", "bob.ics", ".vcf", ".ics", "a.b.vcf"];
-        let listed: Vec<_> = names.iter().map(|name| (*name, FsKind::File)).collect();
-
-        let run = host(vdir_item_list(IO, &contacts()), |ask| match ask {
-            Ask::DirRead(_) => entries(&listed),
-            _ => Reply::Kind(FsKind::File),
-        });
-        let entries = run.output.unwrap();
-        assert!(entries.iter().any(|entry| entry.id == ".alice"));
-
-        for entry in entries {
-            let path = entry.path.clone();
-            let run = host(vdir_item_locate(IO, &contacts(), &entry.id), |ask| {
-                match *ask == Ask::meta(path.as_str()) {
-                    true => Reply::Kind(FsKind::File),
-                    false => Reply::Fail(FsError::NotFound),
-                }
-            });
-            assert_eq!(run.output.unwrap().path, entry.path, "{entry:?}");
-        }
-    }
-
-    #[test]
-    fn invalid_id_returns_error() {
-        for id in ["", "../work/alice", "a/b", "a\0b"] {
-            match script(vdir_item_locate(IO, &contacts(), id), &[]) {
-                Err(VdirItemLocateError::InvalidId(_)) => {}
-                out => panic!("expected InvalidId for {id:?}, got {out:?}"),
-            }
-        }
-    }
 }

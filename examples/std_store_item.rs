@@ -1,4 +1,6 @@
-//! Example: store an item in a Vdir collection synchronously.
+//! # Store an item
+//!
+//! Stores an item in a Vdir collection synchronously.
 //!
 //! Run with:
 //!
@@ -7,7 +9,7 @@
 //! ```
 
 use io_vdir::{
-    client::{VdirClient, VdirClientStd},
+    client::{VdirClient, std::VdirClientStd},
     collection::VdirCollection,
     item::{VdirItemKind, store::VdirItemStoreMode},
     path::VdirPath,

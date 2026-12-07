@@ -1,3 +1,5 @@
+//! # Item read
+//!
 //! I/O-free coroutines reading the bytes of listed Vdir items.
 //!
 //! Take the entries [`vdir_item_list`] returned, or any part of them:
@@ -8,11 +10,11 @@
 //!
 //! [`vdir_item_list`]: crate::item::list::vdir_item_list
 //!
-//! # Example
+//! ## Example
 //!
 //! ```rust,no_run
 //! use io_vdir::{
-//!     client::{VdirClient, VdirClientStd},
+//!     client::{VdirClient, std::VdirClientStd},
 //!     path::VdirPath,
 //! };
 //!
@@ -148,99 +150,5 @@ fn item(entry: &VdirItemEntry, contents: alloc::vec::Vec<u8>) -> VdirItem {
         kind: entry.kind,
         contents,
         meta: entry.meta,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec::Vec;
-
-    use io_free::fs::{Fs, FsError};
-
-    use crate::{
-        coroutine::{VdirFileMeta, script::*},
-        item::{VdirItemEntry, VdirItemKind, read::*},
-        path::VdirPath,
-    };
-
-    const IO: Io<Fs> = Io::new();
-
-    #[test]
-    fn unreadable_entry_is_reported_not_fatal() {
-        let alice = entry("alice");
-        let bob = entry("bob");
-        let steps = [
-            Ask::file_read("root/contacts/alice.vcf").then(Reply::Bytes(b"BEGIN:VCARD".into())),
-            Ask::file_read("root/contacts/bob.vcf").fail(FsError::PermissionDenied),
-        ];
-
-        let entries = [alice.clone(), bob.clone()];
-        let out = script(vdir_item_read_readable(IO, &entries), &steps).unwrap();
-
-        let items: Vec<_> = out.items.into_iter().collect();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].path, alice.path);
-        assert_eq!(items[0].contents, b"BEGIN:VCARD");
-        assert_eq!(items[0].meta, alice.meta);
-
-        let unreadable: Vec<_> = out.unreadable.into_iter().collect();
-        assert_eq!(unreadable.len(), 1);
-        assert_eq!(unreadable[0].0, bob);
-        assert!(matches!(unreadable[0].1, FsError::PermissionDenied));
-    }
-
-    #[test]
-    fn empty_batch_asks_nothing() {
-        let out = script(vdir_item_read_readable(IO, &[]), &[]).unwrap();
-        assert!(out.items.is_empty());
-
-        let items = script(vdir_item_read(IO, &[]), &[]).unwrap();
-        assert!(items.is_empty());
-    }
-
-    #[test]
-    fn an_interruption_ends_the_reads() {
-        let entries = [entry("alice"), entry("bob")];
-        let steps = [Ask::file_read("root/contacts/alice.vcf").fail(FsError::Interrupted)];
-
-        let VdirItemReadError::Fs(err) =
-            script(vdir_item_read_readable(IO, &entries), &steps).unwrap_err();
-        assert!(err.is_interrupted());
-        assert_eq!(err.path.as_str(), "root/contacts/alice.vcf");
-    }
-
-    #[test]
-    fn a_strict_read_fails_naming_the_entry_and_stops() {
-        let entries = [entry("alice"), entry("bob")];
-        let steps = [Ask::file_read("root/contacts/alice.vcf").fail(FsError::PermissionDenied)];
-
-        let VdirItemReadError::Fs(err) = script(vdir_item_read(IO, &entries), &steps).unwrap_err();
-        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
-        assert_eq!(err.path.as_str(), "root/contacts/alice.vcf");
-    }
-
-    #[test]
-    fn a_strict_read_leaves_a_vanished_entry_out() {
-        let entries = [entry("alice"), entry("bob")];
-        let steps = [
-            Ask::file_read("root/contacts/alice.vcf").fail(FsError::NotFound),
-            Ask::file_read("root/contacts/bob.vcf").then(Reply::Bytes(b"BEGIN:VCARD".into())),
-        ];
-
-        let items = script(vdir_item_read(IO, &entries), &steps).unwrap();
-        let ids: Vec<_> = items.iter().filter_map(|item| item.id()).collect();
-        assert_eq!(ids, ["bob"]);
-    }
-
-    fn entry(id: &str) -> VdirItemEntry {
-        VdirItemEntry {
-            id: id.into(),
-            kind: VdirItemKind::Vcard,
-            path: VdirPath::from("root/contacts").join(&format!("{id}.vcf")),
-            meta: VdirFileMeta {
-                size: 11,
-                ..Default::default()
-            },
-        }
     }
 }

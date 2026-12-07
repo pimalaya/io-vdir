@@ -1,3 +1,5 @@
+//! # Collection create
+//!
 //! I/O-free coroutine creating a Vdir collection.
 //!
 //! Creates the collection directory first; then, when the collection
@@ -12,11 +14,11 @@
 //!
 //! [`vdir_collection_update`]: crate::collection::update::vdir_collection_update
 //!
-//! # Example
+//! ## Example
 //!
 //! ```rust,no_run
 //! use io_vdir::{
-//!     client::{VdirClient, VdirClientStd},
+//!     client::{VdirClient, std::VdirClientStd},
 //!     collection::VdirCollection,
 //! };
 //!
@@ -106,109 +108,4 @@ pub async fn vdir_collection_create<V: VdirIo>(
 
     meta_publish(io, dir, &values, random).await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::string::String;
-
-    use io_free::fs::{Fs, FsError};
-
-    use crate::{collection::create::*, coroutine::script::*, path::VdirPath};
-
-    const IO: Io<Fs> = Io::new();
-
-    const DISPLAYNAME_TMP: &str = "root/contacts/displayname.abababababababab.tmp";
-    const COLOR_TMP: &str = "root/contacts/color.abababababababab.tmp";
-
-    fn create(
-        collection: &VdirCollection,
-        steps: &[Step],
-    ) -> Result<(), VdirCollectionCreateError> {
-        script(vdir_collection_create(IO, collection, &random()), steps)
-    }
-
-    #[test]
-    fn bare_collection_creates_dir_only() {
-        let collection = VdirCollection::from_path("root/contacts");
-        let steps = [Ask::dir_create("root/contacts").done()];
-
-        create(&collection, &steps).unwrap();
-    }
-
-    #[test]
-    fn metadata_collection_writes_marker_files() {
-        let collection = VdirCollection {
-            path: VdirPath::from("root/contacts"),
-            display_name: Some("Contacts".into()),
-            description: None,
-            color: Some("#3366ff".into()),
-        };
-
-        let steps = [
-            Ask::dir_create("root/contacts").done(),
-            Ask::file_create(DISPLAYNAME_TMP).done(),
-            Ask::file_write(DISPLAYNAME_TMP, b"Contacts").done(),
-            Ask::file_sync(DISPLAYNAME_TMP).done(),
-            Ask::file_create(COLOR_TMP).done(),
-            Ask::file_write(COLOR_TMP, b"#3366ff").done(),
-            Ask::file_sync(COLOR_TMP).done(),
-            Ask::rename(DISPLAYNAME_TMP, "root/contacts/displayname").done(),
-            Ask::rename(COLOR_TMP, "root/contacts/color").done(),
-            Ask::dir_sync("root/contacts").done(),
-        ];
-
-        create(&collection, &steps).unwrap();
-    }
-
-    #[test]
-    fn empty_metadata_fields_are_skipped() {
-        let collection = VdirCollection {
-            path: VdirPath::from("root/contacts"),
-            display_name: Some(String::new()),
-            description: None,
-            color: None,
-        };
-        let steps = [Ask::dir_create("root/contacts").done()];
-
-        create(&collection, &steps).unwrap();
-    }
-
-    #[test]
-    fn a_directory_that_cannot_be_made_fails_naming_it() {
-        let collection = VdirCollection::from_path("root/contacts");
-        let steps = [Ask::dir_create("root/contacts").fail(FsError::PermissionDenied)];
-
-        let VdirCollectionCreateError::Fs(err) = create(&collection, &steps).unwrap_err();
-        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
-        assert_eq!(err.path.as_str(), "root/contacts");
-    }
-
-    #[test]
-    fn a_failed_rename_removes_the_temporary_files_left() {
-        let collection = VdirCollection {
-            path: VdirPath::from("root/contacts"),
-            display_name: Some("Contacts".into()),
-            description: None,
-            color: Some("#3366ff".into()),
-        };
-
-        let steps = [
-            Ask::dir_create("root/contacts").done(),
-            Ask::file_create(DISPLAYNAME_TMP).done(),
-            Ask::file_write(DISPLAYNAME_TMP, b"Contacts").done(),
-            Ask::file_sync(DISPLAYNAME_TMP).done(),
-            Ask::file_create(COLOR_TMP).done(),
-            Ask::file_write(COLOR_TMP, b"#3366ff").done(),
-            Ask::file_sync(COLOR_TMP).done(),
-            Ask::rename(DISPLAYNAME_TMP, "root/contacts/displayname")
-                .fail(FsError::PermissionDenied),
-            Ask::file_remove(DISPLAYNAME_TMP).done(),
-            Ask::file_remove(COLOR_TMP).done(),
-        ];
-
-        let VdirCollectionCreateError::Fs(err) = create(&collection, &steps).unwrap_err();
-        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
-        assert_eq!(err.path.as_str(), DISPLAYNAME_TMP);
-    }
 }

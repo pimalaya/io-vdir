@@ -1,3 +1,5 @@
+//! # Vdir collections
+//!
 //! Vdir collections: the [`VdirCollection`] handle plus the I/O-free
 //! coroutines managing collection directories and their metadata
 //! files (create, delete, list, rename, update).

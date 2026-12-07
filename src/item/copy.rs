@@ -1,3 +1,5 @@
+//! # Item copy
+//!
 //! I/O-free coroutine copying a Vdir item across collections.
 //!
 //! Locates the source item via [`vdir_item_locate`], then copies it into
@@ -13,11 +15,11 @@
 //! [`vdir_item_locate`]: crate::item::locate::vdir_item_locate
 //! [`vdir_item_store`]: crate::item::store::vdir_item_store
 //!
-//! # Example
+//! ## Example
 //!
 //! ```rust,no_run
 //! use io_vdir::{
-//!     client::{VdirClient, VdirClientStd},
+//!     client::{VdirClient, std::VdirClientStd},
 //!     path::VdirPath,
 //! };
 //!
@@ -118,134 +120,4 @@ pub async fn vdir_item_copy<V: VdirIo>(
     tmp_rename(io, &tmp_path, &final_path).await?;
     dir_sync(io, target).await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use io_free::fs::{Fs, FsError, FsKind};
-
-    use crate::{coroutine::script::*, item::copy::*};
-
-    const IO: Io<Fs> = Io::new();
-
-    const STAGED: &str = "root/b/alice.vcf.abababababababab.tmp";
-
-    fn copy(steps: &[Step]) -> Result<(), VdirItemCopyError> {
-        let (a, b) = (VdirPath::from("root/a"), VdirPath::from("root/b"));
-        let random = random();
-        script(vdir_item_copy(IO, &a, &b, "alice", &random), steps)
-    }
-
-    #[test]
-    fn copies_located_source_through_tmp() {
-        let steps = [
-            Ask::meta("root/a/alice.vcf").then(Reply::Kind(FsKind::File)),
-            Ask::file_create(STAGED).done(),
-            Ask::file_copy("root/a/alice.vcf", STAGED).done(),
-            Ask::file_sync(STAGED).done(),
-            Ask::rename(STAGED, "root/b/alice.vcf").done(),
-            Ask::dir_sync("root/b").done(),
-        ];
-
-        copy(&steps).unwrap();
-    }
-
-    #[test]
-    fn a_file_flush_failing_removes_its_tmp_file() {
-        let steps = [
-            Ask::meta("root/a/alice.vcf").then(Reply::Kind(FsKind::File)),
-            Ask::file_create(STAGED).done(),
-            Ask::file_copy("root/a/alice.vcf", STAGED).done(),
-            Ask::file_sync(STAGED).fail(FsError::PermissionDenied),
-            Ask::file_remove(STAGED).done(),
-        ];
-
-        let err = copy(&steps).unwrap_err();
-        let VdirItemCopyError::Fs(err) = err else {
-            panic!("expected a filesystem error, got {err:?}");
-        };
-        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
-        assert_eq!(err.path.as_str(), STAGED);
-    }
-
-    #[test]
-    fn a_directory_flush_failing_fails_the_copy_naming_the_target() {
-        let steps = [
-            Ask::meta("root/a/alice.vcf").then(Reply::Kind(FsKind::File)),
-            Ask::file_create(STAGED).done(),
-            Ask::file_copy("root/a/alice.vcf", STAGED).done(),
-            Ask::file_sync(STAGED).done(),
-            Ask::rename(STAGED, "root/b/alice.vcf").done(),
-            Ask::dir_sync("root/b").fail(FsError::PermissionDenied),
-        ];
-
-        let err = copy(&steps).unwrap_err();
-        let VdirItemCopyError::Fs(err) = err else {
-            panic!("expected a filesystem error, got {err:?}");
-        };
-        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
-        assert_eq!(err.path.as_str(), "root/b");
-    }
-
-    #[test]
-    fn a_failed_copy_removes_its_tmp_file_and_names_the_source() {
-        let steps = [
-            Ask::meta("root/a/alice.vcf").then(Reply::Kind(FsKind::File)),
-            Ask::file_create(STAGED).done(),
-            Ask::file_copy("root/a/alice.vcf", STAGED).fail(FsError::PermissionDenied),
-            Ask::file_remove(STAGED).done(),
-        ];
-
-        let err = copy(&steps).unwrap_err();
-        let VdirItemCopyError::Fs(err) = err else {
-            panic!("expected a filesystem error, got {err:?}");
-        };
-        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
-        assert_eq!(err.path.as_str(), "root/a/alice.vcf");
-    }
-
-    #[test]
-    fn a_missing_target_fails_the_copy_naming_the_tmp_file() {
-        let steps = [
-            Ask::meta("root/a/alice.vcf").then(Reply::Kind(FsKind::File)),
-            Ask::file_create(STAGED).fail(FsError::NotFound),
-        ];
-
-        let err = copy(&steps).unwrap_err();
-        let VdirItemCopyError::Fs(err) = err else {
-            panic!("expected a filesystem error, got {err:?}");
-        };
-        assert!(matches!(err.err, FsError::NotFound), "{err:?}");
-        assert_eq!(err.path.as_str(), STAGED);
-    }
-
-    #[test]
-    fn locate_error_is_forwarded() {
-        let steps = [
-            Ask::meta("root/a/alice.vcf").fail(FsError::NotFound),
-            Ask::meta("root/a/alice.ics").fail(FsError::NotFound),
-        ];
-
-        let err = copy(&steps).unwrap_err();
-        assert!(matches!(err, VdirItemCopyError::Locate(_)), "{err:?}");
-    }
-
-    #[test]
-    fn a_failed_rename_removes_its_tmp_file() {
-        let steps = [
-            Ask::meta("root/a/alice.vcf").then(Reply::Kind(FsKind::File)),
-            Ask::file_create(STAGED).done(),
-            Ask::file_copy("root/a/alice.vcf", STAGED).done(),
-            Ask::file_sync(STAGED).done(),
-            Ask::rename(STAGED, "root/b/alice.vcf").fail(FsError::PermissionDenied),
-            Ask::file_remove(STAGED).done(),
-        ];
-
-        let err = copy(&steps).unwrap_err();
-        let VdirItemCopyError::Fs(err) = err else {
-            panic!("expected a filesystem error, got {err:?}");
-        };
-        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
-        assert_eq!(err.path.as_str(), STAGED);
-    }
 }

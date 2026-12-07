@@ -1,13 +1,15 @@
+//! # Collection rename
+//!
 //! I/O-free coroutine renaming a Vdir collection directory.
 //!
 //! A new name that is empty, starts with a dot, or holds a NUL or a
 //! path separator is refused before any request.
 //!
-//! # Example
+//! ## Example
 //!
 //! ```rust,no_run
 //! use io_vdir::{
-//!     client::{VdirClient, VdirClientStd},
+//!     client::{VdirClient, std::VdirClientStd},
 //!     path::VdirPath,
 //! };
 //!
@@ -80,33 +82,4 @@ pub async fn vdir_collection_rename<V: VdirIo>(
 
     rename(io, path, &path.with_file_name(name)).await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use io_free::fs::Fs;
-
-    use crate::{collection::rename::*, coroutine::script::*};
-
-    const IO: Io<Fs> = Io::new();
-
-    #[test]
-    fn renames_within_same_parent() {
-        let path = VdirPath::from("root/contacts");
-        let steps = [Ask::rename("root/contacts", "root/people").done()];
-
-        script(vdir_collection_rename(IO, &path, "people"), &steps).unwrap();
-    }
-
-    #[test]
-    fn invalid_name_returns_error() {
-        let path = VdirPath::from("root/contacts");
-
-        for name in ["", ".people", "..", "../people", "a/b", "a\0b"] {
-            match script(vdir_collection_rename(IO, &path, name), &[]) {
-                Err(VdirCollectionRenameError::InvalidName(_)) => {}
-                out => panic!("expected InvalidName for {name:?}, got {out:?}"),
-            }
-        }
-    }
 }

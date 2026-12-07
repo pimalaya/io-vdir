@@ -19,9 +19,6 @@
 //! value, a file already gone removed). [`FsError::Interrupted`] always
 //! ends it at once.
 
-#[cfg(test)]
-pub(crate) mod script;
-
 use core::{error::Error, fmt};
 
 use alloc::vec::Vec;
@@ -38,6 +35,44 @@ use io_free::{
 use log::warn;
 
 use crate::path::VdirPath;
+
+/// A filesystem request failed on a path.
+///
+/// Its source is [`Self::err`], whose own source is the host's error when
+/// it gave one.
+#[derive(Clone, Debug)]
+pub struct VdirFsError {
+    /// The path the request named, its first one for a rename or a copy.
+    pub path: VdirPath,
+    /// Why the request failed.
+    pub err: FsError,
+}
+
+impl VdirFsError {
+    /// Builds the error of a request on `path`.
+    pub fn new(path: impl Into<VdirPath>, err: FsError) -> Self {
+        let path = path.into();
+        Self { path, err }
+    }
+
+    /// Whether the host interrupted the request: the coroutine stopped at
+    /// once and left its work where it was.
+    pub fn is_interrupted(&self) -> bool {
+        matches!(self.err, FsError::Interrupted)
+    }
+}
+
+impl fmt::Display for VdirFsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Vdir filesystem request on {} failed", self.path)
+    }
+}
+
+impl Error for VdirFsError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.err)
+    }
+}
 
 /// What every Vdir coroutine asks: io-free's filesystem requests but the
 /// ranged reads and writes, the truncation and the canonicalization.
@@ -101,44 +136,6 @@ impl From<FsMeta> for VdirFileMeta {
             mtime_nanos,
             inode: meta.inode,
         }
-    }
-}
-
-/// A filesystem request failed on a path.
-///
-/// Its source is [`Self::err`], whose own source is the host's error when
-/// it gave one.
-#[derive(Clone, Debug)]
-pub struct VdirFsError {
-    /// The path the request named, its first one for a rename or a copy.
-    pub path: VdirPath,
-    /// Why the request failed.
-    pub err: FsError,
-}
-
-impl fmt::Display for VdirFsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Vdir filesystem request on {} failed", self.path)
-    }
-}
-
-impl Error for VdirFsError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.err)
-    }
-}
-
-impl VdirFsError {
-    /// Builds the error of a request on `path`.
-    pub fn new(path: impl Into<VdirPath>, err: FsError) -> Self {
-        let path = path.into();
-        Self { path, err }
-    }
-
-    /// Whether the host interrupted the request: the coroutine stopped at
-    /// once and left its work where it was.
-    pub fn is_interrupted(&self) -> bool {
-        matches!(self.err, FsError::Interrupted)
     }
 }
 

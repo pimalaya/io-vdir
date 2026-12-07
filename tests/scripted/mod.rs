@@ -1,9 +1,11 @@
-//! Scripted hosts for tests.
+//! # Scripted hosts
 //!
 //! [`script`] and [`run`] answer a coroutine from a script: each request
 //! it asks must be the next step, compared whole, and gets the step's
 //! reply. [`host`] answers each request with a function instead, for
 //! tests about what a coroutine finds rather than the order it asks.
+
+#![allow(dead_code)]
 
 use core::{future::Future, pin::pin};
 
@@ -17,12 +19,11 @@ use io_free::{
     },
     pump::{Pump, PumpState},
 };
-
-use crate::item::VdirRandom;
+use io_vdir::item::VdirRandom;
 
 /// One filesystem request, as the coroutine asked it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Ask {
+pub enum Ask {
     /// [`FsPathMeta`](io_free::fs::FsPathMeta) of this path.
     Meta(String),
     /// [`FsPathRename`](io_free::fs::FsPathRename) from, to.
@@ -51,9 +52,89 @@ pub(crate) enum Ask {
     FileSync(String),
 }
 
+impl Ask {
+    /// The step asking this request and answered `reply`.
+    pub fn then(self, reply: Reply) -> Step {
+        Step { ask: self, reply }
+    }
+
+    /// The step asking this request and answered done.
+    pub fn done(self) -> Step {
+        self.then(Reply::Done)
+    }
+
+    /// The step asking this request and failed with `err`.
+    pub fn fail(self, err: FsError) -> Step {
+        self.then(Reply::Fail(err))
+    }
+}
+
+/// The requests, by name.
+impl Ask {
+    /// [`Ask::Meta`] of `path`.
+    pub fn meta(path: &str) -> Ask {
+        Ask::Meta(path.into())
+    }
+
+    /// [`Ask::Rename`] of `from` to `to`.
+    pub fn rename(from: &str, to: &str) -> Ask {
+        Ask::Rename(from.into(), to.into())
+    }
+
+    /// [`Ask::DirRead`] of `path`.
+    pub fn dir_read(path: &str) -> Ask {
+        Ask::DirRead(path.into())
+    }
+
+    /// [`Ask::DirCreate`] of `path`.
+    pub fn dir_create(path: &str) -> Ask {
+        Ask::DirCreate(path.into())
+    }
+
+    /// [`Ask::DirRemove`] of `path`.
+    pub fn dir_remove(path: &str) -> Ask {
+        Ask::DirRemove(path.into())
+    }
+
+    /// [`Ask::DirSync`] of `path`.
+    pub fn dir_sync(path: &str) -> Ask {
+        Ask::DirSync(path.into())
+    }
+
+    /// [`Ask::FileRead`] of `path`.
+    pub fn file_read(path: &str) -> Ask {
+        Ask::FileRead(path.into())
+    }
+
+    /// [`Ask::FileCreate`] of `path`.
+    pub fn file_create(path: &str) -> Ask {
+        Ask::FileCreate(path.into())
+    }
+
+    /// [`Ask::FileWrite`] of `bytes` at `path`.
+    pub fn file_write(path: &str, bytes: &[u8]) -> Ask {
+        Ask::FileWrite(path.into(), bytes.into())
+    }
+
+    /// [`Ask::FileRemove`] of `path`.
+    pub fn file_remove(path: &str) -> Ask {
+        Ask::FileRemove(path.into())
+    }
+
+    /// [`Ask::FileCopy`] of `from` to `to`.
+    pub fn file_copy(from: &str, to: &str) -> Ask {
+        Ask::FileCopy(from.into(), to.into())
+    }
+
+    /// [`Ask::FileSync`] of `path`.
+    pub fn file_sync(path: &str) -> Ask {
+        Ask::FileSync(path.into())
+    }
+}
+
 /// How the host answers a request.
 #[derive(Clone, Debug)]
-pub(crate) enum Reply {
+pub enum Reply {
     /// A change done, a copy of no byte.
     Done,
     /// What a path is, its other metadata zero.
@@ -70,7 +151,7 @@ pub(crate) enum Reply {
 
 /// One request the coroutine must ask, and its reply.
 #[derive(Clone, Debug)]
-pub(crate) struct Step {
+pub struct Step {
     /// The request.
     pub ask: Ask,
     /// The reply.
@@ -79,95 +160,15 @@ pub(crate) struct Step {
 
 /// What a scripted run gave.
 #[derive(Debug)]
-pub(crate) struct Run<T> {
+pub struct Run<T> {
     /// The output of the coroutine.
     pub output: T,
     /// Every request, in order.
     pub asks: Vec<Ask>,
 }
 
-impl Ask {
-    /// The step asking this request and answered `reply`.
-    pub(crate) fn then(self, reply: Reply) -> Step {
-        Step { ask: self, reply }
-    }
-
-    /// The step asking this request and answered done.
-    pub(crate) fn done(self) -> Step {
-        self.then(Reply::Done)
-    }
-
-    /// The step asking this request and failed with `err`.
-    pub(crate) fn fail(self, err: FsError) -> Step {
-        self.then(Reply::Fail(err))
-    }
-}
-
-/// The requests, by name.
-impl Ask {
-    /// [`Ask::Meta`] of `path`.
-    pub(crate) fn meta(path: &str) -> Ask {
-        Ask::Meta(path.into())
-    }
-
-    /// [`Ask::Rename`] of `from` to `to`.
-    pub(crate) fn rename(from: &str, to: &str) -> Ask {
-        Ask::Rename(from.into(), to.into())
-    }
-
-    /// [`Ask::DirRead`] of `path`.
-    pub(crate) fn dir_read(path: &str) -> Ask {
-        Ask::DirRead(path.into())
-    }
-
-    /// [`Ask::DirCreate`] of `path`.
-    pub(crate) fn dir_create(path: &str) -> Ask {
-        Ask::DirCreate(path.into())
-    }
-
-    /// [`Ask::DirRemove`] of `path`.
-    pub(crate) fn dir_remove(path: &str) -> Ask {
-        Ask::DirRemove(path.into())
-    }
-
-    /// [`Ask::DirSync`] of `path`.
-    pub(crate) fn dir_sync(path: &str) -> Ask {
-        Ask::DirSync(path.into())
-    }
-
-    /// [`Ask::FileRead`] of `path`.
-    pub(crate) fn file_read(path: &str) -> Ask {
-        Ask::FileRead(path.into())
-    }
-
-    /// [`Ask::FileCreate`] of `path`.
-    pub(crate) fn file_create(path: &str) -> Ask {
-        Ask::FileCreate(path.into())
-    }
-
-    /// [`Ask::FileWrite`] of `bytes` at `path`.
-    pub(crate) fn file_write(path: &str, bytes: &[u8]) -> Ask {
-        Ask::FileWrite(path.into(), bytes.into())
-    }
-
-    /// [`Ask::FileRemove`] of `path`.
-    pub(crate) fn file_remove(path: &str) -> Ask {
-        Ask::FileRemove(path.into())
-    }
-
-    /// [`Ask::FileCopy`] of `from` to `to`.
-    pub(crate) fn file_copy(from: &str, to: &str) -> Ask {
-        Ask::FileCopy(from.into(), to.into())
-    }
-
-    /// [`Ask::FileSync`] of `path`.
-    pub(crate) fn file_sync(path: &str) -> Ask {
-        Ask::FileSync(path.into())
-    }
-}
-
 /// The reply giving the entries of a directory, each name with its kind.
-pub(crate) fn entries(names: &[(&str, FsKind)]) -> Reply {
+pub fn entries(names: &[(&str, FsKind)]) -> Reply {
     let entry = |(name, kind): &(&str, FsKind)| FsDirEntry {
         name: (*name).into(),
         kind: *kind,
@@ -179,7 +180,7 @@ pub(crate) fn entries(names: &[(&str, FsKind)]) -> Reply {
 
 /// The reply giving the metadata of a regular file of `len` bytes,
 /// modified `secs` seconds after the epoch.
-pub(crate) fn file(len: u64, secs: u64) -> Reply {
+pub fn file(len: u64, secs: u64) -> Reply {
     Reply::Meta(FsMeta {
         kind: FsKind::File,
         len,
@@ -189,13 +190,13 @@ pub(crate) fn file(len: u64, secs: u64) -> Reply {
 }
 
 /// Runs `coroutine` against `steps`, then checks every step was asked.
-pub(crate) fn script<F: Future>(coroutine: F, steps: &[Step]) -> F::Output {
+pub fn script<F: Future>(coroutine: F, steps: &[Step]) -> F::Output {
     run(coroutine, steps).output
 }
 
 /// Runs `coroutine` against `steps`, then checks every step was asked,
 /// telling every request.
-pub(crate) fn run<F: Future>(coroutine: F, steps: &[Step]) -> Run<F::Output> {
+pub fn run<F: Future>(coroutine: F, steps: &[Step]) -> Run<F::Output> {
     let mut steps = steps.iter();
 
     let run = host(coroutine, |ask| match steps.next() {
@@ -211,10 +212,7 @@ pub(crate) fn run<F: Future>(coroutine: F, steps: &[Step]) -> Run<F::Output> {
 
 /// Runs `coroutine`, answering each request with `answer`, telling
 /// every request.
-pub(crate) fn host<F: Future>(
-    coroutine: F,
-    mut answer: impl FnMut(&Ask) -> Reply,
-) -> Run<F::Output> {
+pub fn host<F: Future>(coroutine: F, mut answer: impl FnMut(&Ask) -> Reply) -> Run<F::Output> {
     let coroutine = pin!(coroutine);
     let mut buffer = ReadBufferNone::default();
     let mut pump = Pump::<Fs, _, _>::new(coroutine, &mut buffer);
@@ -312,7 +310,7 @@ fn unit(reply: Reply) -> Result<(), FsError> {
 
 /// The random bytes of every name minted in tests: `0xab` for the
 /// temporary file, `0xcd` for the id.
-pub(crate) fn random() -> VdirRandom {
+pub fn random() -> VdirRandom {
     VdirRandom {
         tmp: [0xab; 8],
         id: [0xcd; 16],

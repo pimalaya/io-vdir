@@ -1,3 +1,5 @@
+//! # Item get
+//!
 //! I/O-free coroutine fetching a Vdir item by its ID.
 //!
 //! Locates the item file via [`vdir_item_locate`], stats it, then reads
@@ -6,11 +8,11 @@
 //!
 //! [`vdir_item_locate`]: crate::item::locate::vdir_item_locate
 //!
-//! # Example
+//! ## Example
 //!
 //! ```rust,no_run
 //! use io_vdir::{
-//!     client::{VdirClient, VdirClientStd},
+//!     client::{VdirClient, std::VdirClientStd},
 //!     path::VdirPath,
 //! };
 //!
@@ -100,81 +102,4 @@ pub async fn vdir_item_get<V: VdirIo>(
         contents,
         meta,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use io_free::fs::{Fs, FsError, FsKind};
-
-    use crate::{
-        coroutine::{VdirFileMeta, script::*},
-        item::{VdirItemKind, get::*},
-    };
-
-    const IO: Io<Fs> = Io::new();
-
-    fn contacts() -> VdirPath {
-        VdirPath::from("root/contacts")
-    }
-
-    #[test]
-    fn locates_then_reads_contents() {
-        let vcf = "root/contacts/alice.vcf";
-        let steps = [
-            Ask::meta(vcf).then(Reply::Kind(FsKind::File)),
-            Ask::meta(vcf).then(file(11, 1)),
-            Ask::file_read(vcf).then(Reply::Bytes(b"BEGIN:VCARD".into())),
-        ];
-
-        let item = script(vdir_item_get(IO, &contacts(), "alice"), &steps).unwrap();
-        assert_eq!(item.path.as_str(), vcf);
-        assert_eq!(item.kind, VdirItemKind::Vcard);
-        assert_eq!(item.contents, b"BEGIN:VCARD");
-        let meta = VdirFileMeta {
-            size: 11,
-            mtime_secs: 1,
-            ..Default::default()
-        };
-        assert_eq!(item.meta, meta);
-    }
-
-    #[test]
-    fn unread_file_returns_error() {
-        let vcf = "root/contacts/alice.vcf";
-        let steps = [
-            Ask::meta(vcf).then(Reply::Kind(FsKind::File)),
-            Ask::meta(vcf).then(file(11, 1)),
-            Ask::file_read(vcf).fail(FsError::PermissionDenied),
-        ];
-
-        let err = script(vdir_item_get(IO, &contacts(), "alice"), &steps).unwrap_err();
-        let VdirItemGetError::Fs(err) = err else {
-            panic!("expected a filesystem error, got {err:?}");
-        };
-        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
-        assert_eq!(err.path.as_str(), vcf);
-    }
-
-    #[test]
-    fn a_file_gone_before_its_stat_is_unreadable() {
-        let vcf = "root/contacts/alice.vcf";
-        let steps = [
-            Ask::meta(vcf).then(Reply::Kind(FsKind::File)),
-            Ask::meta(vcf).fail(FsError::NotFound),
-        ];
-
-        let err = script(vdir_item_get(IO, &contacts(), "alice"), &steps).unwrap_err();
-        assert!(matches!(err, VdirItemGetError::Unreadable(path) if path.as_str() == vcf));
-    }
-
-    #[test]
-    fn locate_error_is_forwarded() {
-        let steps = [
-            Ask::meta("root/contacts/alice.vcf").fail(FsError::NotFound),
-            Ask::meta("root/contacts/alice.ics").fail(FsError::NotFound),
-        ];
-
-        let err = script(vdir_item_get(IO, &contacts(), "alice"), &steps).unwrap_err();
-        assert!(matches!(err, VdirItemGetError::Locate(_)), "{err:?}");
-    }
 }

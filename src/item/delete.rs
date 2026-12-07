@@ -1,14 +1,16 @@
+//! # Item delete
+//!
 //! I/O-free coroutine deleting a Vdir item by its ID.
 //!
 //! Locates the item file via [`vdir_item_locate`], then removes it.
 //!
 //! [`vdir_item_locate`]: crate::item::locate::vdir_item_locate
 //!
-//! # Example
+//! ## Example
 //!
 //! ```rust,no_run
 //! use io_vdir::{
-//!     client::{VdirClient, VdirClientStd},
+//!     client::{VdirClient, std::VdirClientStd},
 //!     path::VdirPath,
 //! };
 //!
@@ -81,47 +83,4 @@ pub async fn vdir_item_delete<V: VdirIo>(
     let located = vdir_item_locate(io, collection, id).await?;
     file_remove(io, &located.path).await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use io_free::fs::{Fs, FsError, FsKind};
-
-    use crate::{coroutine::script::*, item::delete::*};
-
-    const IO: Io<Fs> = Io::new();
-
-    #[test]
-    fn removes_located_item() {
-        let contacts = VdirPath::from("root/contacts");
-        let steps = [
-            Ask::meta("root/contacts/alice.vcf").then(Reply::Kind(FsKind::File)),
-            Ask::file_remove("root/contacts/alice.vcf").done(),
-        ];
-
-        script(vdir_item_delete(IO, &contacts, "alice"), &steps).unwrap();
-    }
-
-    #[test]
-    fn a_file_gone_after_its_lookup_is_removed() {
-        let contacts = VdirPath::from("root/contacts");
-        let steps = [
-            Ask::meta("root/contacts/alice.vcf").then(Reply::Kind(FsKind::File)),
-            Ask::file_remove("root/contacts/alice.vcf").fail(FsError::NotFound),
-        ];
-
-        script(vdir_item_delete(IO, &contacts, "alice"), &steps).unwrap();
-    }
-
-    #[test]
-    fn locate_error_is_forwarded() {
-        let contacts = VdirPath::from("root/contacts");
-        let steps = [
-            Ask::meta("root/contacts/alice.vcf").fail(FsError::NotFound),
-            Ask::meta("root/contacts/alice.ics").fail(FsError::NotFound),
-        ];
-
-        let err = script(vdir_item_delete(IO, &contacts, "alice"), &steps).unwrap_err();
-        assert!(matches!(err, VdirItemDeleteError::Locate(_)), "{err:?}");
-    }
 }
