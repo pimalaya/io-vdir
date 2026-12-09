@@ -151,7 +151,7 @@ mod delete {
 
 mod list {
     use io_free::{
-        fs::{Fs, FsError, FsKind},
+        fs::{Fs, FsError, path::FsKind},
         io::Io,
     };
     use io_vdir::{collection::list::*, path::VdirPath};

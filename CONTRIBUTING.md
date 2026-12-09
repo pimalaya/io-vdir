@@ -13,12 +13,11 @@ Everything below documents only what differs from the Pimalaya standards.
 
 ## Feature matrix
 
-I/O Vdir ships no network or TLS layer, so the shared three-layer build model does not apply. It never parses item bytes either, leaving vCard and iCalendar decoding to the consumer. On top of the I/O-free coroutines it exposes three features: client (the client traits, no_std), std (the blocking client over the local filesystem, pulling pimalaya-stream and getrandom, implying client) and serde. Check that the coroutine core stays free of the gated code:
+I/O Vdir ships no network or TLS layer, so the shared three-layer build model does not apply. It never parses item bytes either, leaving vCard and iCalendar decoding to the consumer. On top of the I/O-free coroutines it exposes two features: client (the `VdirRun` and `VdirRunAsync` commands, no_std) and serde. The crate ships no host: the tests and the example run the commands on `app!` catalogues over scripted modules or io-free-hosts' std filesystem and random modules, a dev-dependency. Check that the coroutine core stays free of the gated code:
 
 ```sh
 cargo build --no-default-features                    # coroutines only, no std leak
-cargo build --no-default-features --features client  # client traits, no std leak
-cargo build --no-default-features --features std     # blocking filesystem client
+cargo build --no-default-features --features client  # commands, no std leak
 cargo build --no-default-features --features serde   # (de)serialization of the handles
 cargo build                                          # every feature (default)
 ```

@@ -11,16 +11,24 @@
 //! ## Example
 //!
 //! ```rust,no_run
+//! # #[cfg(feature = "client")]
+//! # {
 //! use io_vdir::{
-//!     client::{VdirClient, std::VdirClientStd},
+//!     client::VdirRun,
 //!     collection::VdirCollection,
 //! };
 //!
-//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! io_free::app! {
+//!     fs: io_free_hosts::fs::std;
+//!     random: io_free_hosts::random;
+//! }
+//!
+//! let mut app = App::new(&());
 //! let mut collection = VdirCollection::from_path("/tmp/vdir/contacts");
 //! collection.display_name = Some("Contacts".into());
 //!
-//! client.collection_update(&collection).unwrap();
+//! app.vdir_collection_update(&collection).unwrap();
+//! # }
 //! ```
 
 use core::{error::Error, fmt};

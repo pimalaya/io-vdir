@@ -40,9 +40,9 @@ A listing SHALL return a directory entry only when its name is `<id>.vcf` or `<i
 
 ### Requirement: A client listing fails rather than shrinks
 
-`VdirClient::item_list_read` and `VdirClient::item_read` (`vdir_item_list_read` and `vdir_item_read`) SHALL fail, naming the path and the error, when a listed entry cannot be read. A caller that compares listings takes a missing item for a deleted one, so a listing that aborts is safe and one that silently shrinks is not. An entry whose file no longer exists when it is read was deleted since the listing: it is gone, and SHALL be left out without failing.
+`vdir_item_list_read` and `vdir_item_read` (coroutines and commands alike) SHALL fail, naming the path and the error, when a listed entry cannot be read. A caller that compares listings takes a missing item for a deleted one, so a listing that aborts is safe and one that silently shrinks is not. An entry whose file no longer exists when it is read was deleted since the listing: it is gone, and SHALL be left out without failing.
 
-`VdirClient::item_list_read_readable` and `VdirClient::item_read_readable` SHALL instead return the items they could read together with every entry they could not and the error its read failed with, the vanished ones included, so the caller holds both. Every other operation reading a file (a metadata file of a listed collection, an item by id) SHALL fail on a file it cannot read, naming its path.
+`vdir_item_list_read_readable` and `vdir_item_read_readable` SHALL instead return the items they could read together with every entry they could not and the error its read failed with, the vanished ones included, so the caller holds both. Every other operation reading a file (a metadata file of a listed collection, an item by id) SHALL fail on a file it cannot read, naming its path.
 
 #### Scenario: An item without read permission
 

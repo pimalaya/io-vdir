@@ -4,9 +4,9 @@
 //! [io-free](io_free). Every coroutine of this crate is an `async fn`
 //! bounded by [`VdirIo`], the requests of io-free's filesystem group it
 //! asks, one path per request, so it runs over any vocabulary holding
-//! them: io-free's own [`Fs`](io_free::fs::Fs) for a host answering the
-//! filesystem only, as the blocking client does, or an application's
-//! vocabulary embedding the group as `Fs(group io_free::fs_group)`.
+//! them: an application's catalogue holding a filesystem module, or
+//! io-free's own [`Fs`](io_free::fs::Fs) group for a host answering the
+//! filesystem only.
 //!
 //! Vdir asks nothing outside the filesystem: the random bytes a store, a
 //! copy or a collection create or update names its temporary files
@@ -25,9 +25,13 @@ use alloc::vec::Vec;
 
 use io_free::{
     fs::{
-        FsDirCreate, FsDirEntry, FsDirRead, FsDirRemove, FsDirSync, FsError, FsFileCopy,
-        FsFileRead, FsFileRemove, FsFileSync, FsFileWrite, FsFileWriteMode, FsFileWriteParams,
-        FsKind, FsMeta, FsPathMeta, FsPathRename,
+        FsError,
+        dir::{FsDirCreate, FsDirEntry, FsDirRead, FsDirRemove, FsDirSync},
+        file::{
+            FsFileCopy, FsFileRead, FsFileRemove, FsFileSync, FsFileWrite, FsFileWriteMode,
+            FsFileWriteParams,
+        },
+        path::{FsKind, FsMeta, FsPathMeta, FsPathRename},
     },
     io::Io,
     vocab::Yields,

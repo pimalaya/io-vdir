@@ -6,11 +6,10 @@
 //! I/O-free Vdir coroutines: every operation on a [vdir] tree is a plain
 //! `async fn` over [io-free](io_free) that asks the filesystem requests
 //! it needs (create this directory, read that file, rename it), one path
-//! per request, instead of performing them itself. The caller owns the
-//! syscalls and answers the requests with a pump, whatever the runtime
-//! (blocking, async, in-memory tests). The `std` feature ships a
-//! ready-made blocking client answering them with pimalaya-stream's
-//! `FsHost` for callers who just want a working client.
+//! per request, instead of performing them itself. The application owns
+//! the syscalls: its catalogue (`app!`) answers the requests, whatever
+//! the runtime (blocking, async, in-memory tests). The crate ships no
+//! client building its own host.
 //!
 //! ## Layout
 //!
@@ -28,37 +27,34 @@
 //! [`coroutine`] holds the [`coroutine::VdirIo`] bound every coroutine
 //! runs over, the [`coroutine::VdirFsError`] naming a failed path and the
 //! [`coroutine::VdirFileMeta`] stat of an item. The [`client`] module
-//! (`client` feature) carries the [`client::VdirClient`] and
-//! [`client::VdirClientAsync`] traits spanning every operation, their
-//! error in [`client::error`] and their blocking implementation in
-//! `client::std` (`std` feature).
+//! (`client` feature) carries the [`client::VdirRun`] and
+//! [`client::VdirRunAsync`] commands, io-free's runners extended with
+//! every operation, and their error in [`client::error`].
 //!
 //! ## The coroutine contract
 //!
 //! Every coroutine is an `async fn` taking an [`Io`](io_free::io::Io)
 //! token over any vocabulary holding the requests of
-//! [`coroutine::VdirIo`]: io-free's own [`Fs`](io_free::fs::Fs), or an
-//! application's vocabulary embedding the filesystem group. A host
-//! drives it with an io-free [`Pump`](io_free::pump::Pump), answering
-//! each request. The random bytes a store or a copy names its files
-//! after are given to the coroutine before it runs, as an
-//! [`item::VdirRandom`]: the core keeps no state, asks no randomness and
-//! carries no target-specific code.
+//! [`coroutine::VdirIo`]: an application's catalogue holding a filesystem
+//! module, or io-free's own [`Fs`](io_free::fs::Fs) group in tests. The
+//! random bytes a store or a copy names its files after are given to the
+//! coroutine before it runs, as an [`item::VdirRandom`], which
+//! [`item::VdirRandom::draw`] asks of the host: the operations keep no
+//! state, ask no randomness and carry no target-specific code.
 //!
 //! ## Naming
 //!
 //! Coroutines follow the Vdir-Target-Verb scheme
 //! ([`item::store::vdir_item_store`],
 //! [`collection::list::vdir_collection_list`]) with Error and Output
-//! companions; the client trait methods drop the crate prefix
-//! ([`client::VdirClient::item_store`]).
+//! companions; each command of the runners bears the name of the
+//! coroutine it runs ([`client::VdirRun::vdir_item_store`]).
 //!
 //! ## Features
 //!
 //! The I/O-free coroutines are always present and need no feature. The
-//! `client` feature adds the client traits, `no_std` still; the `std`
-//! feature adds `VdirClientStd` and [`item::VdirRandom::draw`]. The
-//! `serde` feature derives (de)serialization on the public handles.
+//! `client` feature adds the commands, `no_std` still. The `serde`
+//! feature derives (de)serialization on the public handles.
 //!
 //! ## Encoding
 //!
@@ -69,8 +65,6 @@
 
 #[macro_use]
 extern crate alloc;
-#[cfg(feature = "std")]
-extern crate std;
 
 #[cfg(feature = "client")]
 #[cfg_attr(docsrs, doc(cfg(feature = "client")))]

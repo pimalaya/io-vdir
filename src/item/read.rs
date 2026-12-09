@@ -13,18 +13,26 @@
 //! ## Example
 //!
 //! ```rust,no_run
+//! # #[cfg(feature = "client")]
+//! # {
 //! use io_vdir::{
-//!     client::{VdirClient, std::VdirClientStd},
+//!     client::VdirRun,
 //!     path::VdirPath,
 //! };
 //!
-//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! io_free::app! {
+//!     fs: io_free_hosts::fs::std;
+//!     random: io_free_hosts::random;
+//! }
+//!
+//! let mut app = App::new(&());
 //! let contacts = VdirPath::from("/tmp/vdir/contacts");
-//! let entries = client.item_list(&contacts).unwrap();
+//! let entries = app.vdir_item_list(&contacts).unwrap();
 //! let entries: Vec<_> = entries.into_iter().collect();
-//! let out = client.item_read_readable(&entries).unwrap();
+//! let out = app.vdir_item_read_readable(&entries).unwrap();
 //!
 //! println!("read {}, skipped {}", out.items.len(), out.unreadable.len());
+//! # }
 //! ```
 
 use core::{error::Error, fmt};

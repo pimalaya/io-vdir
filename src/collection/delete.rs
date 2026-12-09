@@ -5,13 +5,21 @@
 //! ## Example
 //!
 //! ```rust,no_run
+//! # #[cfg(feature = "client")]
+//! # {
 //! use io_vdir::{
-//!     client::{VdirClient, std::VdirClientStd},
+//!     client::VdirRun,
 //!     path::VdirPath,
 //! };
 //!
-//! let mut client = VdirClientStd::new("/tmp/vdir");
-//! client.collection_delete(&VdirPath::from("/tmp/vdir/contacts")).unwrap();
+//! io_free::app! {
+//!     fs: io_free_hosts::fs::std;
+//!     random: io_free_hosts::random;
+//! }
+//!
+//! let mut app = App::new(&());
+//! app.vdir_collection_delete(&VdirPath::from("/tmp/vdir/contacts")).unwrap();
+//! # }
 //! ```
 
 use core::{error::Error, fmt};

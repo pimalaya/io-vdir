@@ -11,12 +11,21 @@
 //! ## Example
 //!
 //! ```rust,no_run
-//! use io_vdir::client::{VdirClient, std::VdirClientStd};
+//! # #[cfg(feature = "client")]
+//! # {
+//! use io_vdir::{client::VdirRun, path::VdirPath};
 //!
-//! let mut client = VdirClientStd::new("/tmp/vdir");
-//! let collections = client.collection_list().unwrap();
+//! io_free::app! {
+//!     fs: io_free_hosts::fs::std;
+//!     random: io_free_hosts::random;
+//! }
+//!
+//! let mut app = App::new(&());
+//! let root = VdirPath::from("/tmp/vdir");
+//! let collections = app.vdir_collection_list(&root).unwrap();
 //!
 //! println!("found {} collections", collections.len());
+//! # }
 //! ```
 
 use core::{error::Error, fmt};
@@ -27,7 +36,7 @@ use alloc::{
 };
 
 use io_free::{
-    fs::{FsError, FsKind},
+    fs::{FsError, path::FsKind},
     io::Io,
 };
 use log::trace;

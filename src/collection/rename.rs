@@ -8,14 +8,22 @@
 //! ## Example
 //!
 //! ```rust,no_run
+//! # #[cfg(feature = "client")]
+//! # {
 //! use io_vdir::{
-//!     client::{VdirClient, std::VdirClientStd},
+//!     client::VdirRun,
 //!     path::VdirPath,
 //! };
 //!
-//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! io_free::app! {
+//!     fs: io_free_hosts::fs::std;
+//!     random: io_free_hosts::random;
+//! }
+//!
+//! let mut app = App::new(&());
 //! let path = VdirPath::from("/tmp/vdir/contacts");
-//! client.collection_rename(&path, "people").unwrap();
+//! app.vdir_collection_rename(&path, "people").unwrap();
+//! # }
 //! ```
 
 use core::{error::Error, fmt};

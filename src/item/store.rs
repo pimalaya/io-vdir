@@ -21,21 +21,29 @@
 //! ## Example
 //!
 //! ```rust,no_run
+//! # #[cfg(feature = "client")]
+//! # {
 //! use io_vdir::{
-//!     client::{VdirClient, std::VdirClientStd},
+//!     client::VdirRun,
 //!     item::{VdirItemKind, store::VdirItemStoreMode},
 //!     path::VdirPath,
 //! };
 //!
-//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! io_free::app! {
+//!     fs: io_free_hosts::fs::std;
+//!     random: io_free_hosts::random;
+//! }
+//!
+//! let mut app = App::new(&());
 //! let contacts = VdirPath::from("/tmp/vdir/contacts");
 //! let bytes = b"BEGIN:VCARD\r\nFN:Alice\r\nEND:VCARD\r\n".to_vec();
 //! let mode = VdirItemStoreMode::Replace;
-//! let out = client
-//!     .item_store(&contacts, None, VdirItemKind::Vcard, bytes, mode)
+//! let out = app
+//!     .vdir_item_store(&contacts, None, VdirItemKind::Vcard, bytes, mode)
 //!     .unwrap();
 //!
 //! println!("stored {} at {}", out.id, out.path);
+//! # }
 //! ```
 
 use core::{error::Error, fmt};

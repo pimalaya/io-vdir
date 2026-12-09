@@ -80,7 +80,7 @@ A flush of a temporary file failing but for an interruption SHALL remove that fi
 
 An operation writing no byte SHALL ask no flush: a move, a delete, a collection rename or delete, the removal of a cleared metadata file, and the creation of a collection directory, by a create or by a store into a missing collection.
 
-`VdirClientStd` SHALL answer both requests with a sync of the file or directory, as pimalaya-stream's `FsHost` does; where the platform cannot flush a directory, or a read-only file, the request is acknowledged as it is. Flushing is the default and costs two flushes per item written, which a bulk import or a first synchronisation pays in full. With `VdirClientStd::skip_sync` set, the client SHALL acknowledge both requests without flushing, the coroutines still asking them: writes then run at the speed of the page cache and stay safe against a dying process, and a power cut may lose or truncate what was written shortly before it. The option suits a caller that can write again what was lost, and no other.
+The application's filesystem module SHALL answer both requests; io-free-hosts' `FsHostStd` syncs the file or directory, and where the platform cannot flush a directory, or a read-only file, acknowledges the request as it is. Flushing costs two flushes per item written, which a bulk import or a first synchronisation pays in full. An application MAY name in its catalogue a filesystem module acknowledging both requests without flushing, the coroutines still asking them: writes then run at the speed of the page cache and stay safe against a dying process, and a power cut may lose or truncate what was written shortly before it. Such a module suits an application that can write again what was lost, and no other; the library ships no switch for it.
 
 #### Scenario: A stored item is flushed
 
@@ -100,9 +100,9 @@ An operation writing no byte SHALL ask no flush: a move, a delete, a collection 
 - WHEN the update runs
 - THEN each temporary file is created, written and flushed in turn, both are renamed, and the collection directory is flushed once
 
-#### Scenario: A bulk import with skip_sync
+#### Scenario: A bulk import on a module skipping the flushes
 
-- GIVEN a client whose `skip_sync` is set
+- GIVEN a catalogue whose filesystem module acknowledges the flush requests without flushing
 - WHEN an item is stored
 - THEN the same requests are made and the two flushes are acknowledged without touching the disk
 

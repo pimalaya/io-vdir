@@ -123,13 +123,6 @@ impl AsRef<str> for VdirPath {
     }
 }
 
-#[cfg(feature = "std")]
-impl AsRef<std::path::Path> for VdirPath {
-    fn as_ref(&self) -> &std::path::Path {
-        std::path::Path::new(&self.0)
-    }
-}
-
 /// Returns `true` when `stem` can take an extension and stay one path
 /// component: not empty, no NUL and no path separator.
 pub(crate) fn is_stem(stem: &str) -> bool {

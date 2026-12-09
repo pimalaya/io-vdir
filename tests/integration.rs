@@ -1,21 +1,17 @@
 //! # End-to-end flow
 //!
-//! Drives the full `VdirClientStd` surface against a freshly created
-//! tempdir.
+//! Runs every `VdirRun` command on a catalogue over io-free-hosts' std
+//! filesystem and random modules, in a freshly created tempdir.
 
 use std::{collections::BTreeSet, fs, path::Path};
 
-use io_free::{
-    fs::{Fs, FsError},
-    io::Io,
-};
+use io_free::{fs::FsError, run::Run};
 use io_vdir::{
-    client::{VdirClient, error::VdirClientError, std::VdirClientStd},
+    client::{VdirRun, error::VdirClientError},
     collection::{VdirCollection, list::VdirCollectionListError},
-    coroutine::VdirFsError,
     item::{
-        VdirItem, VdirItemEntry, VdirItemKind, list::VdirItemListError, read::VdirItemReadError,
-        store::*,
+        VdirItem, VdirItemEntry, VdirItemKind, VdirRandom, list::VdirItemListError,
+        read::VdirItemReadError, store::*,
     },
     path::VdirPath,
 };
@@ -23,16 +19,68 @@ use tempfile::{TempDir, tempdir};
 
 const REPLACE: VdirItemStoreMode = VdirItemStoreMode::Replace;
 
+io_free::app! {
+    fs: io_free_hosts::fs::std;
+    random: io_free_hosts::random;
+}
+
+/// An fs module flushing nothing: io-free-hosts' own, the flush requests
+/// acknowledged without reaching the disk.
+mod unsynced {
+    use io_free::{
+        app::{self, Serve},
+        buffer::HostBuffers,
+        fs::{Fs, FsIo, FsYield, dir::FsDirSync, file::FsFileSync},
+        pump::Answer,
+        slot,
+        vocab::Yields,
+    };
+    use io_free_hosts::fs::std::FsHostStd;
+
+    pub struct FsUnsynced(FsHostStd);
+
+    impl app::Module<'_> for FsUnsynced {
+        type Vocab = Fs;
+        type View = ();
+
+        fn new((): ()) -> Self {
+            Self(FsHostStd::new())
+        }
+    }
+
+    impl<V: FsIo> Serve<Fs, V> for FsUnsynced {
+        fn serve<B: HostBuffers>(&mut self, ask: FsYield, answer: Answer<'_, V, B>) {
+            match ask {
+                FsYield::FileSync(_) => answer.reply(<V as Yields<FsFileSync>>::reply(Ok(()))),
+                FsYield::DirSync(_) => answer.reply(<V as Yields<FsDirSync>>::reply(Ok(()))),
+                ask => self.0.serve(ask, answer),
+            }
+        }
+    }
+
+    pub type Module<'a> = FsUnsynced;
+
+    pub type Slot = slot::Fs;
+}
+
+/// A catalogue whose fs module acknowledges the flushes without flushing.
+mod skipping {
+    io_free::app! {
+        fs: crate::unsynced;
+        random: io_free_hosts::random;
+    }
+}
+
 #[test]
 fn end_to_end() {
     let _ = env_logger::try_init();
 
     let dir = tempdir().expect("create tempdir");
     let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
-    let mut client = VdirClientStd::new(root.clone());
+    let mut app = App::new(&());
 
-    let collections = client
-        .collection_list()
+    let collections = app
+        .vdir_collection_list(&root)
         .expect("list collections (baseline)");
     assert!(collections.is_empty(), "root should be empty initially");
 
@@ -49,15 +97,14 @@ fn end_to_end() {
         color: None,
     };
 
-    client
-        .collection_create(&contacts)
+    app.vdir_collection_create(&contacts)
         .expect("create contacts");
-    client.collection_create(&work).expect("create work");
+    app.vdir_collection_create(&work).expect("create work");
 
     assert!(Path::new(contacts.path.as_str()).is_dir());
     assert!(Path::new(work.path.as_str()).is_dir());
 
-    let listed = client.collection_list().expect("list collections");
+    let listed = app.vdir_collection_list(&root).expect("list collections");
     assert_eq!(listed.len(), 2);
     assert!(
         listed.contains(&contacts),
@@ -68,11 +115,10 @@ fn end_to_end() {
     let mut work_updated = work.clone();
     work_updated.display_name = Some("Work".into());
     work_updated.color = Some("#cc3300".into());
-    client
-        .collection_update(&work_updated)
+    app.vdir_collection_update(&work_updated)
         .expect("update work");
 
-    let listed = client.collection_list().expect("relist collections");
+    let listed = app.vdir_collection_list(&root).expect("relist collections");
     let work_back = listed
         .iter()
         .find(|c| c.path == work.path)
@@ -80,8 +126,8 @@ fn end_to_end() {
     assert_eq!(work_back.display_name.as_deref(), Some("Work"));
     assert_eq!(work_back.color.as_deref(), Some("#cc3300"));
 
-    let out_a = client
-        .item_store(
+    let out_a = app
+        .vdir_item_store(
             &contacts.path,
             Some("alice"),
             VdirItemKind::Vcard,
@@ -94,8 +140,8 @@ fn end_to_end() {
     assert!(path_a.as_str().ends_with("/contacts/alice.vcf"));
     assert!(Path::new(path_a.as_str()).is_file());
 
-    let out_b = client
-        .item_store(
+    let out_b = app
+        .vdir_item_store(
             &contacts.path,
             None,
             VdirItemKind::Vcard,
@@ -107,38 +153,38 @@ fn end_to_end() {
     assert_eq!(id_b.len(), 36, "expected a UUIDv4 string, got {id_b}");
     assert!(Path::new(path_b.as_str()).is_file());
 
-    let items = client.item_list_read(&contacts.path).expect("list items");
+    let items = app.vdir_item_list_read(&contacts.path).expect("list items");
     assert_eq!(items.len(), 2);
 
-    let located = client
-        .item_locate(&contacts.path, "alice")
+    let located = app
+        .vdir_item_locate(&contacts.path, "alice")
         .expect("locate alice");
     assert_eq!(located.path, path_a);
     assert!(matches!(located.kind, VdirItemKind::Vcard));
 
-    let alice = client.item_get(&contacts.path, "alice").expect("get alice");
+    let alice = app
+        .vdir_item_get(&contacts.path, "alice")
+        .expect("get alice");
     assert_eq!(alice.path, path_a);
     assert!(matches!(alice.kind, VdirItemKind::Vcard));
     assert!(alice.contents.starts_with(b"BEGIN:VCARD"));
 
-    client
-        .item_store(
-            &contacts.path,
-            Some("alice"),
-            VdirItemKind::Vcard,
-            b"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice Smith\r\nEND:VCARD\r\n".to_vec(),
-            REPLACE,
-        )
-        .expect("overwrite alice");
-    let alice = client
-        .item_get(&contacts.path, "alice")
+    app.vdir_item_store(
+        &contacts.path,
+        Some("alice"),
+        VdirItemKind::Vcard,
+        b"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice Smith\r\nEND:VCARD\r\n".to_vec(),
+        REPLACE,
+    )
+    .expect("overwrite alice");
+    let alice = app
+        .vdir_item_get(&contacts.path, "alice")
         .expect("re-get alice");
     assert!(alice.contents.windows(11).any(|w| w == b"FN:Alice Sm"));
 
-    client
-        .item_copy(&contacts.path, &work.path, "alice")
+    app.vdir_item_copy(&contacts.path, &work.path, "alice")
         .expect("copy alice");
-    let items = client.item_list_read(&work.path).expect("list work");
+    let items = app.vdir_item_list_read(&work.path).expect("list work");
     assert_eq!(items.len(), 1);
     assert_eq!(
         file_names(&work.path),
@@ -146,34 +192,30 @@ fn end_to_end() {
         "the copy must leave no staged file behind",
     );
 
-    client
-        .item_move(&contacts.path, &work.path, &id_b)
+    app.vdir_item_move(&contacts.path, &work.path, &id_b)
         .expect("move bob");
-    let items = client.item_list_read(&work.path).expect("relist work");
+    let items = app.vdir_item_list_read(&work.path).expect("relist work");
     assert_eq!(items.len(), 2);
-    let items = client
-        .item_list_read(&contacts.path)
+    let items = app
+        .vdir_item_list_read(&contacts.path)
         .expect("relist contacts");
     assert_eq!(items.len(), 1, "contacts should only carry alice");
 
-    client
-        .item_delete(&contacts.path, "alice")
+    app.vdir_item_delete(&contacts.path, "alice")
         .expect("delete alice");
-    let items = client
-        .item_list_read(&contacts.path)
+    let items = app
+        .vdir_item_list_read(&contacts.path)
         .expect("list after delete");
     assert!(items.is_empty());
 
-    client
-        .collection_rename(&work.path, "archive")
+    app.vdir_collection_rename(&work.path, "archive")
         .expect("rename work");
     let archive_path = root.join("archive");
     assert!(Path::new(archive_path.as_str()).is_dir());
 
-    client
-        .collection_delete(&contacts.path)
+    app.vdir_collection_delete(&contacts.path)
         .expect("delete contacts");
-    let listed = client.collection_list().expect("final list");
+    let listed = app.vdir_collection_list(&root).expect("final list");
     assert_eq!(listed.len(), 1);
     assert!(listed.iter().any(|c| c.path == archive_path));
 }
@@ -182,19 +224,17 @@ fn end_to_end() {
 fn ids_and_names_stay_in_their_directory() {
     let dir = tempdir().expect("create tempdir");
     let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
-    let mut client = VdirClientStd::new(root.clone());
+    let mut app = App::new(&());
 
     let contacts = root.join("contacts");
     let work = root.join("work");
-    client
-        .collection_create(&VdirCollection::from_path(contacts.clone()))
+    app.vdir_collection_create(&VdirCollection::from_path(contacts.clone()))
         .expect("create contacts");
-    client
-        .collection_create(&VdirCollection::from_path(work.clone()))
+    app.vdir_collection_create(&VdirCollection::from_path(work.clone()))
         .expect("create work");
 
-    let bob = client
-        .item_store(
+    let bob = app
+        .vdir_item_store(
             &work,
             Some("bob"),
             VdirItemKind::Vcard,
@@ -204,29 +244,25 @@ fn ids_and_names_stay_in_their_directory() {
         .expect("store bob")
         .path;
 
-    client
-        .item_store(
-            &contacts,
-            Some("../escaped"),
-            VdirItemKind::Vcard,
-            b"BEGIN:VCARD\r\nEND:VCARD\r\n".to_vec(),
-            REPLACE,
-        )
-        .expect_err("store outside the collection");
+    app.vdir_item_store(
+        &contacts,
+        Some("../escaped"),
+        VdirItemKind::Vcard,
+        b"BEGIN:VCARD\r\nEND:VCARD\r\n".to_vec(),
+        REPLACE,
+    )
+    .expect_err("store outside the collection");
     assert!(!Path::new(root.join("escaped.vcf").as_str()).exists());
 
-    client
-        .item_delete(&contacts, "../work/bob")
+    app.vdir_item_delete(&contacts, "../work/bob")
         .expect_err("delete outside the collection");
     assert!(Path::new(bob.as_str()).is_file());
 
-    client
-        .item_move(&work, &contacts, "../work/bob")
+    app.vdir_item_move(&work, &contacts, "../work/bob")
         .expect_err("move through a foreign path");
     assert!(Path::new(bob.as_str()).is_file());
 
-    client
-        .collection_rename(&contacts, "work/nested")
+    app.vdir_collection_rename(&contacts, "work/nested")
         .expect_err("rename outside the parent");
     assert!(Path::new(contacts.as_str()).is_dir());
     assert!(!Path::new(work.join("nested").as_str()).exists());
@@ -235,14 +271,14 @@ fn ids_and_names_stay_in_their_directory() {
 #[test]
 fn entries_that_are_not_files_are_not_listed() {
     let dir = tempdir().expect("create tempdir");
-    let (mut client, contacts) = seeded(&dir, &["alice"]);
+    let (mut app, contacts) = seeded(&dir, &["alice"]);
 
     fs::create_dir(contacts.join("folder.ics").as_str()).expect("create folder.ics");
     #[cfg(unix)]
     std::os::unix::fs::symlink("missing", contacts.join("dangling.vcf").as_str())
         .expect("create dangling.vcf");
 
-    let items = client.item_list_read(&contacts).expect("list items");
+    let items = app.vdir_item_list_read(&contacts).expect("list items");
     assert_eq!(ids(&items), ["alice"]);
 }
 
@@ -252,7 +288,7 @@ fn unreadable_item_fails_the_listing() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempdir().expect("create tempdir");
-    let (mut client, contacts) = seeded(&dir, &["alice", "bob"]);
+    let (mut app, contacts) = seeded(&dir, &["alice", "bob"]);
 
     let alice = contacts.join("alice.vcf");
     fs::set_permissions(alice.as_str(), fs::Permissions::from_mode(0o000)).expect("lock alice");
@@ -261,7 +297,7 @@ fn unreadable_item_fails_the_listing() {
         return;
     }
 
-    match client.item_list_read(&contacts) {
+    match app.vdir_item_list_read(&contacts) {
         Err(VdirClientError::ItemList(VdirItemListError::Read(VdirItemReadError::Fs(err)))) => {
             assert_eq!(err.path, alice);
             assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
@@ -269,8 +305,8 @@ fn unreadable_item_fails_the_listing() {
         other => panic!("expected a read failure, got {other:?}"),
     }
 
-    let out = client
-        .item_list_read_readable(&contacts)
+    let out = app
+        .vdir_item_list_read_readable(&contacts)
         .expect("list readable items");
     assert_eq!(ids(&out.items), ["bob"]);
 
@@ -285,16 +321,16 @@ fn unreadable_item_fails_the_listing() {
 #[test]
 fn vanished_item_is_skipped() {
     let dir = tempdir().expect("create tempdir");
-    let (mut client, contacts) = seeded(&dir, &["alice", "bob"]);
+    let (mut app, contacts) = seeded(&dir, &["alice", "bob"]);
 
-    let entries = listed(&mut client, &contacts);
+    let entries = listed(&mut app, &contacts);
     fs::remove_file(contacts.join("alice.vcf").as_str()).expect("remove alice");
 
-    let items = client.item_read(&entries).expect("read items");
+    let items = app.vdir_item_read(&entries).expect("read items");
     assert_eq!(ids(&items), ["bob"]);
 
-    let out = client
-        .item_read_readable(&entries)
+    let out = app
+        .vdir_item_read_readable(&entries)
         .expect("read readable items");
     assert_eq!(ids(&out.items), ["bob"]);
 
@@ -309,23 +345,23 @@ fn vanished_item_is_skipped() {
 #[test]
 fn entry_that_cannot_be_read_fails_the_batch() {
     let dir = tempdir().expect("create tempdir");
-    let (mut client, contacts) = seeded(&dir, &["alice", "bob"]);
+    let (mut app, contacts) = seeded(&dir, &["alice", "bob"]);
 
-    let entries = listed(&mut client, &contacts);
+    let entries = listed(&mut app, &contacts);
 
     let alice = contacts.join("alice.vcf");
     fs::remove_file(alice.as_str()).expect("remove alice");
     fs::create_dir(alice.as_str()).expect("create a directory in its place");
 
-    match client.item_read(&entries) {
+    match app.vdir_item_read(&entries) {
         Err(VdirClientError::ItemRead(VdirItemReadError::Fs(err))) => {
             assert_eq!(err.path, alice)
         }
         other => panic!("expected a read failure, got {other:?}"),
     }
 
-    let out = client
-        .item_read_readable(&entries)
+    let out = app
+        .vdir_item_read_readable(&entries)
         .expect("read readable items");
     assert_eq!(ids(&out.items), ["bob"]);
 
@@ -340,14 +376,14 @@ fn entry_that_cannot_be_read_fails_the_batch() {
 #[test]
 fn entries_are_read_in_batches() {
     let dir = tempdir().expect("create tempdir");
-    let (mut client, contacts) = seeded(&dir, &["alice", "bob", "carol"]);
+    let (mut app, contacts) = seeded(&dir, &["alice", "bob", "carol"]);
 
-    let entries = listed(&mut client, &contacts);
+    let entries = listed(&mut app, &contacts);
     let ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
     assert_eq!(ids, ["alice", "bob", "carol"]);
 
     for batch in entries.chunks(2) {
-        let items = client.item_read(batch).expect("read batch");
+        let items = app.vdir_item_read(batch).expect("read batch");
 
         let read: Vec<_> = items.iter().map(|item| (&item.path, item.meta)).collect();
         let listed: Vec<_> = batch
@@ -362,70 +398,64 @@ fn entries_are_read_in_batches() {
 fn conditional_stores_check_the_item_on_disk() {
     let dir = tempdir().expect("create tempdir");
     let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
-    let mut client = VdirClientStd::new(root.clone());
+    let mut app = App::new(&());
 
     let contacts = root.join("contacts");
-    let store = |client: &mut VdirClientStd, mode, contents: &[u8]| {
+    let store = |app: &mut App<'_>, mode, contents: &[u8]| {
         let kind = VdirItemKind::Vcard;
-        client.item_store(&contacts, Some("alice"), kind, contents.to_vec(), mode)
+        app.vdir_item_store(&contacts, Some("alice"), kind, contents.to_vec(), mode)
     };
 
-    store(&mut client, VdirItemStoreMode::IfAbsent, b"first").expect("create alice");
+    store(&mut app, VdirItemStoreMode::IfAbsent, b"first").expect("create alice");
     let err =
-        store(&mut client, VdirItemStoreMode::IfAbsent, b"second").expect_err("create alice twice");
+        store(&mut app, VdirItemStoreMode::IfAbsent, b"second").expect_err("create alice twice");
     assert!(matches!(
         err,
         VdirClientError::ItemStore(VdirItemStoreError::Exists(_))
     ));
 
-    let read = client.item_get(&contacts, "alice").expect("get alice");
+    let read = app.vdir_item_get(&contacts, "alice").expect("get alice");
     assert_eq!(read.contents, b"first");
 
-    store(&mut client, VdirItemStoreMode::Replace, b"someone else").expect("replace alice");
+    store(&mut app, VdirItemStoreMode::Replace, b"someone else").expect("replace alice");
 
     let mode = VdirItemStoreMode::IfUnchanged(read.meta);
-    let err = store(&mut client, mode, b"mine").expect_err("stale store");
+    let err = store(&mut app, mode, b"mine").expect_err("stale store");
     assert!(matches!(
         err,
         VdirClientError::ItemStore(VdirItemStoreError::Changed(_))
     ));
 
-    let read = client.item_get(&contacts, "alice").expect("get alice");
+    let read = app.vdir_item_get(&contacts, "alice").expect("get alice");
     assert_eq!(read.contents, b"someone else");
     assert_eq!(file_names(&contacts), ["alice.vcf"]);
 
     let mode = VdirItemStoreMode::IfUnchanged(read.meta);
-    store(&mut client, mode, b"mine").expect("fresh store");
-    let read = client.item_get(&contacts, "alice").expect("get alice");
+    store(&mut app, mode, b"mine").expect("fresh store");
+    let read = app.vdir_item_get(&contacts, "alice").expect("get alice");
     assert_eq!(read.contents, b"mine");
 }
 
 #[test]
 fn a_temporary_file_left_behind_is_never_replaced() {
     let dir = tempdir().expect("create tempdir");
-    let (mut client, contacts) = seeded(&dir, &["alice"]);
+    let (mut app, contacts) = seeded(&dir, &["alice"]);
 
     let tmp = contacts.join("bob.vcf.abababababababab.tmp");
     fs::write(tmp.as_str(), b"another writer").expect("write a temporary file");
 
-    let random = io_vdir::item::VdirRandom {
+    let random = VdirRandom {
         tmp: [0xab; 8],
         id: [0xcd; 16],
     };
     let kind = VdirItemKind::Vcard;
     let contents = b"BEGIN:VCARD\r\nEND:VCARD\r\n".to_vec();
-    let coroutine = vdir_item_store(
-        io_vdir::client::IO,
-        &contacts,
-        Some("bob"),
-        kind,
-        contents,
-        REPLACE,
-        &random,
-    );
+    let bob = Some("bob");
+    let stored =
+        app.run(|io| vdir_item_store(io, &contacts, bob, kind, contents, REPLACE, &random));
 
-    match client.run(coroutine) {
-        Err(VdirClientError::ItemStore(VdirItemStoreError::Fs(err))) => {
+    match stored {
+        Err(VdirItemStoreError::Fs(err)) => {
             assert_eq!(err.path, tmp);
             assert!(matches!(err.err, FsError::AlreadyExists), "{err:?}");
         }
@@ -436,31 +466,30 @@ fn a_temporary_file_left_behind_is_never_replaced() {
     assert!(!Path::new(contacts.join("bob.vcf").as_str()).exists());
 }
 
-/// Builds a client over `dir` with the given vCards in `contacts`, a
+/// Builds a catalogue over `dir` with the given vCards in `contacts`, a
 /// collection the first store creates.
-fn seeded(dir: &TempDir, ids: &[&str]) -> (VdirClientStd, VdirPath) {
+fn seeded(dir: &TempDir, ids: &[&str]) -> (App<'static>, VdirPath) {
     let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
-    let mut client = VdirClientStd::new(root.clone());
+    let mut app = App::new(&());
     let contacts = root.join("contacts");
 
     for id in ids {
-        client
-            .item_store(
-                &contacts,
-                Some(id),
-                VdirItemKind::Vcard,
-                format!("BEGIN:VCARD\r\nFN:{id}\r\nEND:VCARD\r\n").into_bytes(),
-                REPLACE,
-            )
-            .expect("store item");
+        app.vdir_item_store(
+            &contacts,
+            Some(id),
+            VdirItemKind::Vcard,
+            format!("BEGIN:VCARD\r\nFN:{id}\r\nEND:VCARD\r\n").into_bytes(),
+            REPLACE,
+        )
+        .expect("store item");
     }
 
-    (client, contacts)
+    (app, contacts)
 }
 
 /// The entries of `collection`, in their listing order.
-fn listed(client: &mut VdirClientStd, collection: &VdirPath) -> Vec<VdirItemEntry> {
-    let entries = client.item_list(collection).expect("list entries");
+fn listed(app: &mut App<'_>, collection: &VdirPath) -> Vec<VdirItemEntry> {
+    let entries = app.vdir_item_list(collection).expect("list entries");
     entries.into_iter().collect()
 }
 
@@ -482,9 +511,9 @@ fn file_names(dir: &VdirPath) -> Vec<String> {
 fn a_reused_random_never_replaces_a_minted_item() {
     let dir = tempdir().expect("create tempdir");
     let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
-    let mut client = VdirClientStd::new(root.clone());
+    let mut app = App::new(&());
     let contacts = root.join("contacts");
-    let random = io_vdir::item::VdirRandom {
+    let random = VdirRandom {
         tmp: [1; 8],
         id: [2; 16],
     };
@@ -492,15 +521,13 @@ fn a_reused_random_never_replaces_a_minted_item() {
     let mut store = |bytes: &[u8]| {
         let kind = VdirItemKind::Vcard;
         let contents = bytes.to_vec();
-        let io = io_vdir::client::IO;
-        let coroutine = vdir_item_store(io, &contacts, None, kind, contents, REPLACE, &random);
-        client.run(coroutine)
+        app.run(|io| vdir_item_store(io, &contacts, None, kind, contents, REPLACE, &random))
     };
 
     let first = store(b"FIRST").expect("first store");
 
     match store(b"SECOND") {
-        Err(VdirClientError::ItemStore(VdirItemStoreError::Fs(err))) => {
+        Err(VdirItemStoreError::Fs(err)) => {
             assert_eq!(err.path, first.path);
             assert!(matches!(err.err, FsError::AlreadyExists), "{err:?}");
         }
@@ -516,15 +543,14 @@ fn a_reused_random_never_replaces_a_minted_item() {
 fn a_failed_rename_removes_the_tmp_file() {
     let dir = tempdir().expect("create tempdir");
     let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
-    let mut client = VdirClientStd::new(root.clone());
+    let mut app = App::new(&());
     let contacts = root.join("contacts");
     let inner = contacts.join("alice.vcf").join("inner");
     fs::create_dir_all(inner.as_str()).expect("create a directory");
 
     let kind = VdirItemKind::Vcard;
     let contents = b"BYTES".to_vec();
-    client
-        .item_store(&contacts, Some("alice"), kind, contents, REPLACE)
+    app.vdir_item_store(&contacts, Some("alice"), kind, contents, REPLACE)
         .expect_err("a rename onto a directory that is not empty fails");
 
     assert_eq!(file_names(&contacts), ["alice.vcf"]);
@@ -533,14 +559,15 @@ fn a_failed_rename_removes_the_tmp_file() {
 #[cfg(unix)]
 #[test]
 fn a_metadata_tmp_symlink_is_never_written_through() {
-    use io_vdir::{collection::update::*, item::VdirRandom};
+    use io_vdir::collection::update::*;
 
     let dir = tempdir().expect("create tempdir");
-    let (mut client, work) = seeded(&dir, &["alice"]);
+    let (mut app, work) = seeded(&dir, &["alice"]);
     let alice = work.join("alice.vcf");
     let before = fs::read(alice.as_str()).unwrap();
 
-    let contacts = client.root.join("contacts");
+    let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
+    let contacts = root.join("contacts");
     fs::create_dir_all(contacts.as_str()).expect("create a collection");
     let tmp = contacts.join("displayname.0101010101010101.tmp");
     std::os::unix::fs::symlink(alice.as_str(), tmp.as_str()).expect("link");
@@ -551,10 +578,10 @@ fn a_metadata_tmp_symlink_is_never_written_through() {
         tmp: [1; 8],
         id: [2; 16],
     };
-    let coroutine = vdir_collection_update(io_vdir::client::IO, &collection, &random);
+    let updated = app.run(|io| vdir_collection_update(io, &collection, &random));
 
-    match client.run(coroutine) {
-        Err(VdirClientError::CollectionUpdate(VdirCollectionUpdateError::Fs(err))) => {
+    match updated {
+        Err(VdirCollectionUpdateError::Fs(err)) => {
             assert_eq!(err.path, tmp);
             assert!(matches!(err.err, FsError::AlreadyExists), "{err:?}");
         }
@@ -570,16 +597,18 @@ fn concurrent_metadata_updates_stage_on_distinct_files() {
     use core::pin::pin;
 
     use io_free::{
+        app::Serve,
         buffer::ReadBufferNone,
         fs::{Fs, FsYield},
+        io::Io,
         pump::{Pump, PumpState},
     };
-    use io_vdir::{collection::update::vdir_collection_update, item::VdirRandom};
-    use pimalaya_stream::fs::FsHost;
+    use io_free_hosts::fs::std::FsHostStd;
+    use io_vdir::collection::update::vdir_collection_update;
 
     let dir = tempdir().expect("create tempdir");
     let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
-    let mut client = VdirClientStd::new(root.clone());
+    let mut app = App::new(&());
     let contacts = root.join("contacts");
     fs::create_dir_all(contacts.as_str()).expect("create a collection");
 
@@ -588,9 +617,12 @@ fn concurrent_metadata_updates_stage_on_distinct_files() {
     let mut theirs = VdirCollection::from_path(contacts.clone());
     theirs.display_name = Some("Theirs".into());
 
-    let random = VdirRandom::draw().expect("draw random bytes");
-    let mut host = FsHost::default();
-    let coroutine = pin!(vdir_collection_update(io_vdir::client::IO, &mine, &random));
+    let random = VdirRandom {
+        tmp: [1; 8],
+        id: [2; 16],
+    };
+    let mut host = FsHostStd::new();
+    let coroutine = pin!(vdir_collection_update(Io::<Fs>::new(), &mine, &random));
     let mut buffer = ReadBufferNone::default();
     let mut pump = Pump::<Fs, _, _>::new(coroutine, &mut buffer);
     let mut other = None;
@@ -600,9 +632,9 @@ fn concurrent_metadata_updates_stage_on_distinct_files() {
             PumpState::Complete(out) => break out,
             PumpState::Yielded { request, answer } => {
                 if other.is_none() && matches!(request, FsYield::PathRename(_)) {
-                    other = Some(client.collection_update(&theirs));
+                    other = Some(app.vdir_collection_update(&theirs));
                 }
-                host.answer(request, answer)
+                Serve::<Fs, Fs>::serve(&mut host, request, answer)
             }
         }
     };
@@ -618,13 +650,13 @@ fn concurrent_metadata_updates_stage_on_distinct_files() {
 fn listing_a_file_fails() {
     let dir = tempdir().expect("create tempdir");
     let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
-    let mut client = VdirClientStd::new(root.clone());
+    let mut app = App::new(&());
     let file = root.join("contacts");
     fs::write(file.as_str(), b"x").expect("write a file");
 
     for listed in [
-        client.item_list(&file).map(drop),
-        client.item_list_read(&file).map(drop),
+        app.vdir_item_list(&file).map(drop),
+        app.vdir_item_list_read(&file).map(drop),
     ] {
         match listed {
             Err(VdirClientError::ItemList(VdirItemListError::NotDir(path))) => {
@@ -634,8 +666,7 @@ fn listing_a_file_fails() {
         }
     }
 
-    let mut client = VdirClientStd::new(file.clone());
-    match client.collection_list() {
+    match app.vdir_collection_list(&file) {
         Err(VdirClientError::CollectionList(VdirCollectionListError::NotDir(path))) => {
             assert_eq!(path, file);
         }
@@ -646,79 +677,56 @@ fn listing_a_file_fails() {
 #[test]
 fn a_stray_metadata_tmp_file_is_neither_item_nor_metadata() {
     let dir = tempdir().expect("create tempdir");
-    let (mut client, contacts) = seeded(&dir, &["alice"]);
+    let (mut app, contacts) = seeded(&dir, &["alice"]);
+    let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
     let stray = contacts.join("displayname.0101010101010101.tmp");
     fs::write(stray.as_str(), b"Stray").expect("write a stray file");
 
-    let collections = client.collection_list().expect("list collections");
+    let collections = app.vdir_collection_list(&root).expect("list collections");
     let names: Vec<_> = collections.iter().map(|c| c.display_name.clone()).collect();
     assert_eq!(names, [None]);
 
-    let entries = listed(&mut client, &contacts);
+    let entries = listed(&mut app, &contacts);
     let ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
     assert_eq!(ids, ["alice"]);
 }
 
-/// Asks for a file flush then a directory flush of `missing` under
-/// `root`, which nothing is at.
-async fn flushes(io: Io<Fs>, root: &VdirPath) -> Result<(), VdirFsError> {
-    let path = root.join("missing");
-    let fail = |err| VdirFsError::new(path.clone(), err);
+/// Creates two collections, stores an item in one and copies it to the
+/// other, under `root`.
+fn writes(app: &mut impl VdirRun, root: &VdirPath) {
+    let contacts = root.join("contacts");
+    let mut collection = VdirCollection::from_path(contacts.clone());
+    collection.display_name = Some("Contacts".into());
+    app.vdir_collection_create(&collection)
+        .expect("create contacts");
 
-    io.file_sync(path.as_str()).await.map_err(fail)?;
-    io.dir_sync(path.as_str()).await.map_err(fail)?;
-    Ok(())
+    let kind = VdirItemKind::Vcard;
+    let contents = b"BEGIN:VCARD\r\nEND:VCARD\r\n".to_vec();
+    let out = app
+        .vdir_item_store(&contacts, Some("alice"), kind, contents.clone(), REPLACE)
+        .expect("store alice");
+    assert_eq!(fs::read(out.path.as_str()).unwrap(), contents);
+
+    let work = root.join("work");
+    app.vdir_collection_create(&VdirCollection::from_path(work.clone()))
+        .expect("create work");
+    app.vdir_item_copy(&contacts, &work, "alice")
+        .expect("copy alice");
+
+    assert_eq!(file_names(&contacts), ["alice.vcf", "displayname"]);
+    assert_eq!(file_names(&work), ["alice.vcf"]);
 }
 
-#[test]
-fn skip_sync_acknowledges_the_flushes_without_touching_the_path() {
-    let dir = tempdir().expect("create tempdir");
-    let (mut client, _) = seeded(&dir, &[]);
-    let root = client.root.clone();
-
-    match client.run(flushes(io_vdir::client::IO, &root)) {
-        Err(VdirClientError::Fs(err)) => {
-            assert_eq!(err.path, root.join("missing"));
-            assert!(matches!(err.err, FsError::NotFound), "{err:?}");
-        }
-        other => panic!("expected a flush of a missing path to fail, got {other:?}"),
-    }
-
-    client.skip_sync = true;
-    client
-        .run(flushes(io_vdir::client::IO, &root))
-        .expect("flushes acknowledged");
-}
-
+/// The writes complete on a catalogue flushing to disk, and on one whose
+/// fs module acknowledges the flushes without flushing, as a bulk import
+/// may choose.
 #[test]
 fn writes_complete_with_and_without_the_flushes() {
-    for skip_sync in [false, true] {
-        let dir = tempdir().expect("create tempdir");
-        let (mut client, contacts) = seeded(&dir, &[]);
-        client.skip_sync = skip_sync;
+    let dir = tempdir().expect("create tempdir");
+    let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
+    writes(&mut App::new(&()), &root);
 
-        let mut collection = VdirCollection::from_path(contacts.clone());
-        collection.display_name = Some("Contacts".into());
-        client
-            .collection_create(&collection)
-            .expect("create contacts");
-
-        let kind = VdirItemKind::Vcard;
-        let contents = b"BEGIN:VCARD\r\nEND:VCARD\r\n".to_vec();
-        let out = client
-            .item_store(&contacts, Some("alice"), kind, contents.clone(), REPLACE)
-            .expect("store alice");
-        assert_eq!(fs::read(out.path.as_str()).unwrap(), contents);
-
-        let work = client.root.join("work");
-        client
-            .collection_create(&VdirCollection::from_path(work.clone()))
-            .expect("create work");
-        client
-            .item_copy(&contacts, &work, "alice")
-            .expect("copy alice");
-
-        assert_eq!(file_names(&contacts), ["alice.vcf", "displayname"]);
-        assert_eq!(file_names(&work), ["alice.vcf"]);
-    }
+    let dir = tempdir().expect("create tempdir");
+    let root = VdirPath::new(dir.path().to_string_lossy().into_owned());
+    writes(&mut skipping::App::new(&()), &root);
 }

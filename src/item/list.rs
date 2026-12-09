@@ -16,23 +16,31 @@
 //! ## Example
 //!
 //! ```rust,no_run
+//! # #[cfg(feature = "client")]
+//! # {
 //! use io_vdir::{
-//!     client::{VdirClient, std::VdirClientStd},
+//!     client::VdirRun,
 //!     path::VdirPath,
 //! };
 //!
-//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! io_free::app! {
+//!     fs: io_free_hosts::fs::std;
+//!     random: io_free_hosts::random;
+//! }
+//!
+//! let mut app = App::new(&());
 //! let contacts = VdirPath::from("/tmp/vdir/contacts");
-//! let entries = client.item_list(&contacts).unwrap();
+//! let entries = app.vdir_item_list(&contacts).unwrap();
 //!
 //! println!("found {} items", entries.len());
+//! # }
 //! ```
 
 use core::{error::Error, fmt};
 
 use alloc::{collections::BTreeSet, string::ToString, vec::Vec};
 
-use io_free::{fs::FsKind, io::Io};
+use io_free::{fs::path::FsKind, io::Io};
 use log::trace;
 
 use crate::{

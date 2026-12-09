@@ -5,19 +5,17 @@
 
 use core::{error::Error, fmt};
 
-use alloc::boxed::Box;
+use io_free::random::RandomError;
 
 use crate::{
     collection::{create::*, delete::*, list::*, rename::*, update::*},
-    coroutine::VdirFsError,
     item::{copy::*, delete::*, get::*, list::*, locate::*, r#move::*, read::*, store::*},
 };
 
-/// Errors returned by the [`VdirClient`] and [`VdirClientAsync`]
-/// operations.
+/// Errors returned by the [`VdirRun`] and [`VdirRunAsync`] commands.
 ///
-/// [`VdirClient`]: crate::client::VdirClient
-/// [`VdirClientAsync`]: crate::client::VdirClientAsync
+/// [`VdirRun`]: crate::client::VdirRun
+/// [`VdirRunAsync`]: crate::client::VdirRunAsync
 #[derive(Debug)]
 pub enum VdirClientError {
     /// A collection create coroutine failed.
@@ -47,12 +45,8 @@ pub enum VdirClientError {
     ItemMove(VdirItemMoveError),
     /// An item delete coroutine failed.
     ItemDelete(VdirItemDeleteError),
-    /// A coroutine of the caller's own failed on a filesystem request.
-    Fs(VdirFsError),
     /// The random bytes of a new file name could not be drawn.
-    Random(Box<dyn Error + Send + Sync>),
-    /// The implementation's own means of answering requests failed.
-    Transport(Box<dyn Error + Send + Sync>),
+    Random(RandomError),
 }
 
 impl VdirClientError {
@@ -73,9 +67,7 @@ impl VdirClientError {
             Self::ItemCopy(err) => Some(err),
             Self::ItemMove(err) => Some(err),
             Self::ItemDelete(err) => Some(err),
-            Self::Fs(err) => Some(err),
             Self::Random(_) => None,
-            Self::Transport(err) => Some(&**err),
         }
     }
 }
@@ -92,7 +84,7 @@ impl fmt::Display for VdirClientError {
 impl Error for VdirClientError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Random(err) => Some(&**err),
+            Self::Random(err) => Some(err),
             _ => self.inner()?.source(),
         }
     }
@@ -176,8 +168,8 @@ impl From<VdirItemDeleteError> for VdirClientError {
     }
 }
 
-impl From<VdirFsError> for VdirClientError {
-    fn from(err: VdirFsError) -> Self {
-        Self::Fs(err)
+impl From<RandomError> for VdirClientError {
+    fn from(err: RandomError) -> Self {
+        Self::Random(err)
     }
 }

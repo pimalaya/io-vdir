@@ -18,6 +18,12 @@ use core::hash::{Hash, Hasher};
 
 use alloc::{string::String, vec::Vec};
 
+use io_free::{
+    io::Io,
+    random::{RandomBytes, RandomError},
+    vocab::Yields,
+};
+
 use crate::{
     coroutine::VdirFileMeta,
     path::{VdirPath, is_stem},
@@ -53,7 +59,7 @@ pub(crate) const UUID_LEN: usize = 16;
 ///
 /// Randomness is given to the coroutine before it runs: the core asks for
 /// none, so the same bytes give the same names. [`VdirRandom::draw`]
-/// takes them from the system entropy source (`std` feature).
+/// asks them of the host's secure source.
 ///
 /// Each operation needs fresh bytes: reused, they name the files of an
 /// earlier operation, and the operation fails, a store minting its id
@@ -69,15 +75,17 @@ pub struct VdirRandom {
     pub id: [u8; UUID_LEN],
 }
 
-#[cfg(feature = "std")]
 impl VdirRandom {
-    /// Draws the bytes of the next names from the system entropy
-    /// source.
-    pub fn draw() -> Result<Self, getrandom::Error> {
+    /// Asks the host the bytes of the next names, from its secure source,
+    /// in one [`RandomBytes`] request.
+    pub async fn draw<V: Yields<RandomBytes>>(io: Io<V>) -> Result<Self, RandomError> {
+        let bytes = io.random_bytes(TMP_LEN + UUID_LEN).await?;
+
         let mut tmp = [0; TMP_LEN];
         let mut id = [0; UUID_LEN];
-        getrandom::fill(&mut tmp)?;
-        getrandom::fill(&mut id)?;
+        tmp.copy_from_slice(&bytes[..TMP_LEN]);
+        id.copy_from_slice(&bytes[TMP_LEN..]);
+
         Ok(Self { tmp, id })
     }
 }

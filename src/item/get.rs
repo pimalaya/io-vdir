@@ -11,16 +11,21 @@
 //! ## Example
 //!
 //! ```rust,no_run
-//! use io_vdir::{
-//!     client::{VdirClient, std::VdirClientStd},
-//!     path::VdirPath,
-//! };
+//! # #[cfg(feature = "client")]
+//! # {
+//! use io_vdir::{client::VdirRun, path::VdirPath};
 //!
-//! let mut client = VdirClientStd::new("/tmp/vdir");
+//! io_free::app! {
+//!     fs: io_free_hosts::fs::std;
+//!     random: io_free_hosts::random;
+//! }
+//!
+//! let mut app = App::new(&());
 //! let contacts = VdirPath::from("/tmp/vdir/contacts");
-//! let item = client.item_get(&contacts, "alice").unwrap();
+//! let item = app.vdir_item_get(&contacts, "alice").unwrap();
 //!
 //! println!("{} bytes", item.contents.len());
+//! # }
 //! ```
 
 use core::{error::Error, fmt};

@@ -9,7 +9,7 @@ mod scripted;
 
 mod copy {
     use io_free::{
-        fs::{Fs, FsError, FsKind},
+        fs::{Fs, FsError, path::FsKind},
         io::Io,
     };
     use io_vdir::{item::copy::*, path::VdirPath};
@@ -142,7 +142,7 @@ mod copy {
 
 mod delete {
     use io_free::{
-        fs::{Fs, FsError, FsKind},
+        fs::{Fs, FsError, path::FsKind},
         io::Io,
     };
     use io_vdir::{item::delete::*, path::VdirPath};
@@ -188,7 +188,7 @@ mod delete {
 
 mod get {
     use io_free::{
-        fs::{Fs, FsError, FsKind},
+        fs::{Fs, FsError, path::FsKind},
         io::Io,
     };
     use io_vdir::{
@@ -271,7 +271,7 @@ mod list {
     use alloc::collections::BTreeSet;
 
     use io_free::{
-        fs::{Fs, FsError, FsKind},
+        fs::{Fs, FsError, path::FsKind},
         io::Io,
     };
     use io_vdir::{
@@ -433,7 +433,7 @@ mod locate {
     use alloc::vec::Vec;
 
     use io_free::{
-        fs::{Fs, FsError, FsKind},
+        fs::{Fs, FsError, path::FsKind},
         io::Io,
     };
     use io_vdir::{
@@ -526,7 +526,7 @@ mod locate {
 
 mod r#move {
     use io_free::{
-        fs::{Fs, FsError, FsKind},
+        fs::{Fs, FsError, path::FsKind},
         io::Io,
     };
     use io_vdir::{item::r#move::*, path::VdirPath};
@@ -659,7 +659,7 @@ mod read {
 
 mod store {
     use io_free::{
-        fs::{Fs, FsError, FsKind},
+        fs::{Fs, FsError, path::FsKind},
         io::Io,
     };
     use io_vdir::{
