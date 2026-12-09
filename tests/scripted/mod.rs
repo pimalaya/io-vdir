@@ -21,7 +21,7 @@ use io_free::{
         Fs, FsError, FsOutput, FsYield,
         dir::{FsDirEntry, FsDirRemoveParams},
         file::{FsFileWriteMode, FsFileWriteParams},
-        path::{FsKind, FsMeta, FsPathPair},
+        path::{FsKind, FsMeta, FsPath, FsPathPair},
     },
     pump::{Pump, PumpState},
 };
@@ -243,7 +243,7 @@ pub fn host<F: Future>(coroutine: F, mut answer: impl FnMut(&Ask) -> Reply) -> R
 /// The [`Ask`] of a request.
 fn ask_of(request: FsYield) -> Ask {
     match request {
-        FsYield::PathMeta(path) => Ask::Meta(path),
+        FsYield::PathMeta(path) => Ask::Meta(text(&path)),
         FsYield::PathRename(FsPathPair { from, to }) => Ask::Rename(from, to),
         FsYield::DirRead(path) => Ask::DirRead(path),
         FsYield::DirCreate(path) => Ask::DirCreate(path),
@@ -252,7 +252,7 @@ fn ask_of(request: FsYield) -> Ask {
             Ask::DirRemove(path)
         }
         FsYield::DirSync(path) => Ask::DirSync(path),
-        FsYield::FileRead(path) => Ask::FileRead(path),
+        FsYield::FileRead(path) => Ask::FileRead(text(&path)),
         FsYield::FileWrite(FsFileWriteParams {
             path,
             bytes,
@@ -274,6 +274,11 @@ fn ask_of(request: FsYield) -> Ask {
         FsYield::FileSync(path) => Ask::FileSync(path),
         _ => panic!("a vdir coroutine asks no ranged, truncating or canonical request"),
     }
+}
+
+/// The text of a path a coroutine asked, built from text.
+fn text(path: &FsPath) -> String {
+    path.to_str().expect("a vdir path is valid UTF-8").into()
 }
 
 /// The host's output answering `ask` with `reply`.
