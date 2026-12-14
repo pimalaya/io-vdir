@@ -169,12 +169,12 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=master#7a2e402a7fb061aa4d5c6fe41de114f6428fc1e4"
+source = "git+https://github.com/pimalaya/io-free?branch=master#0492a3abdaec6061af9433c20178429fd9d0c25c"
 
 [[package]]
 name = "io-fs"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-fs?branch=master#62e073f6cd772ee7f61fb09828a9cfd43d451e22"
+source = "git+https://github.com/pimalaya/io-fs?branch=master#4fc8fb2c280387ffc8ac1200f156ea664e6a8c41"
 dependencies = [
  "io-free",
 ]
@@ -182,7 +182,7 @@ dependencies = [
 [[package]]
 name = "io-fs-std"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-fs-std?branch=master#9cb244b9cbf02b97d14b1b481a9aac84edaf6f9a"
+source = "git+https://github.com/pimalaya/io-fs-std?branch=master#e678e6e5963d61741ac46438ca172adae9c8667a"
 dependencies = [
  "io-free",
  "io-fs",
@@ -193,7 +193,7 @@ dependencies = [
 [[package]]
 name = "io-random"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-random?branch=master#e6f1517b12880ddd86a48f1e0eec59d71cce6c7b"
+source = "git+https://github.com/pimalaya/io-random?branch=master#b199c1428889dc782d69cd14c0b9c1040b2d2171"
 dependencies = [
  "io-free",
 ]
@@ -201,7 +201,7 @@ dependencies = [
 [[package]]
 name = "io-random-std"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-random-std?branch=master#03d2898683e8b8b0eb7545c24ef35670150fbd53"
+source = "git+https://github.com/pimalaya/io-random-std?branch=master#e89bbae48ab6befef49ac809a5dde5b1a53b0ad1"
 dependencies = [
  "getrandom",
  "io-free",
