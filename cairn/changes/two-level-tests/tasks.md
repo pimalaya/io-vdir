@@ -28,6 +28,6 @@ change: two-level-tests
 
 ## D covers
 
-- tests/client.rs `the_commands_run_as_futures`: io-free (working tree, 2026-12-14) tests/run_traits.rs `a_library_command_runs_on_an_async_catalogue`
+- tests/client.rs `the_commands_run_as_futures`: io-random-std tests/random.rs `asynchronous::a_library_command_runs_on_an_async_catalogue` (moved out of io-free)
 - tests/integration.rs `entries_that_are_not_files_are_not_listed`: io-fs-std tests/fs.rs `a_directory_lists_its_entries_with_their_kind` (with tests/item.rs `list::entry_that_is_not_a_file_is_skipped`)
 - tests/integration.rs `a_temporary_file_left_behind_is_never_replaced`: io-fs-std tests/fs.rs `a_file_is_written_whole_as_its_mode_says` (with tests/item.rs `store::a_temporary_file_already_there_fails_the_store_naming_it`)
