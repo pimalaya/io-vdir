@@ -38,14 +38,20 @@ required-features = ["client"]
 
 [dev-dependencies]
 env_logger = "0.11"
-io-free-hosts = { version = "0.1", default-features = false, features = ["std", "fs", "random"] }
+io-fs-std = { version = "0.1", default-features = false }
+io-random-std = { version = "0.1", default-features = false }
 tempfile = "3.20"
 
 [dependencies]
 io-free = { version = "0.1", default-features = false }
+io-fs = { version = "0.1", default-features = false }
+io-random = { version = "0.1", default-features = false }
 log = { version = "0.4", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 
 [patch.crates-io]
 io-free = { git = "https://github.com/pimalaya/io-free", branch = "master" }
-io-free-hosts = { git = "https://github.com/pimalaya/io-free-hosts", branch = "master" }
+io-fs = { git = "https://github.com/pimalaya/io-fs", branch = "master" }
+io-fs-std = { git = "https://github.com/pimalaya/io-fs-std", branch = "master" }
+io-random = { git = "https://github.com/pimalaya/io-random", branch = "master" }
+io-random-std = { git = "https://github.com/pimalaya/io-random-std", branch = "master" }

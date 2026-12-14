@@ -16,10 +16,8 @@ use core::{
 
 use alloc::{boxed::Box, string::ToString, vec::Vec};
 
-use io_free::{
-    fs::{FsError, path::FsKind},
-    random::RandomError,
-};
+use io_fs::{FsError, path::FsKind};
+use io_random::RandomError;
 use io_vdir::{
     client::{VdirRun, VdirRunAsync, error::VdirClientError},
     collection::VdirCollection,

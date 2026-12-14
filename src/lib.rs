@@ -36,7 +36,7 @@
 //! Every coroutine is an `async fn` taking an [`Io`](io_free::io::Io)
 //! token over any vocabulary holding the requests of
 //! [`coroutine::VdirIo`]: an application's catalogue holding a filesystem
-//! module, or io-free's own [`Fs`](io_free::fs::Fs) group in tests. The
+//! module, or io-fs's own [`Fs`](io_fs::Fs) group in tests. The
 //! random bytes a store or a copy names its files after are given to the
 //! coroutine before it runs, as an [`item::VdirRandom`], which
 //! [`item::VdirRandom::draw`] asks of the host: the operations keep no

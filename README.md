@@ -4,8 +4,8 @@ Vdir client library for Rust
 
 This library is composed of 2 layers, both no_std:
 
-- Low-level **I/O-free** coroutines: async functions on [io-free](https://github.com/pimalaya/io-free) containing the whole Vdir logic, usable anywhere
-- High-level **commands** (`client`, enabled by default): `VdirRun` and `VdirRunAsync`, io-free's runners extended with every Vdir operation, called on the application's `app!` catalogue; the filesystem and the random bytes belong to its modules ([io-free-hosts](https://github.com/pimalaya/io-free-hosts) ships them)
+- Low-level **I/O-free** coroutines: async functions on [io-free](https://github.com/pimalaya/io-free), [io-fs](https://github.com/pimalaya/io-fs) and [io-random](https://github.com/pimalaya/io-random) containing the whole Vdir logic, usable anywhere
+- High-level **commands** (`client`, enabled by default): `VdirRun` and `VdirRunAsync`, io-free's runners extended with every Vdir operation, called on the application's `app!` catalogue; the filesystem and the random bytes belong to its modules ([io-fs-std](https://github.com/pimalaya/io-fs-std) and [io-random-std](https://github.com/pimalaya/io-random-std) are some)
 
 ## Table of contents
 
@@ -21,7 +21,7 @@ This library is composed of 2 layers, both no_std:
 
 ## Features
 
-- **I/O-free core**: async coroutines carrying the whole Vdir logic, asking io-free's filesystem requests one path at a time and given their randomness before they run, with no filesystem calls and no async runtime, so the same operations drive blocking, async or test harnesses.
+- **I/O-free core**: async coroutines carrying the whole Vdir logic, asking io-fs's filesystem requests one path at a time and given their randomness before they run, with no filesystem calls and no async runtime, so the same operations drive blocking, async or test harnesses.
 - **Commands on any runtime**: blocking or async, the same commands run on the application's catalogue, whatever its filesystem and random modules (requires `client` feature, no_std).
 - **Collections**: create, delete, list, rename and update collection directories, including the optional display name, description and color metadata markers.
 - **Items**: store, get, list, read, locate, copy, move and delete contact and calendar files, written atomically through a temporary file and a rename, flushed to stable storage unless the application's filesystem module skips the flushes. A listing names the items with their stat and reads none, and a store can be made conditional on that stat.
@@ -35,7 +35,7 @@ The library implements the [Vdir storage format](https://vdirsyncer.pimutils.org
 
 ## Usage
 
-An application declares its catalogue once with io-free's `app!`, its filesystem and random modules from [io-free-hosts](https://github.com/pimalaya/io-free-hosts) or its own, then calls the commands of `VdirRun` on it:
+An application declares its catalogue once with io-free's `app!`, its filesystem and random modules from [io-fs-std](https://github.com/pimalaya/io-fs-std) and [io-random-std](https://github.com/pimalaya/io-random-std) or its own, then calls the commands of `VdirRun` on it:
 
 ```rust,ignore
 use io_vdir::{
@@ -45,8 +45,8 @@ use io_vdir::{
 };
 
 io_free::app! {
-    fs: io_free_hosts::fs::std;
-    random: io_free_hosts::random;
+    fs: io_fs_std;
+    random: io_random_std;
 }
 
 let mut app = App::new(&());

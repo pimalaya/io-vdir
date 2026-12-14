@@ -10,10 +10,8 @@ mod scripted;
 mod create {
     use alloc::string::String;
 
-    use io_free::{
-        fs::{Fs, FsError},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError};
     use io_vdir::{
         collection::{VdirCollection, create::*},
         path::VdirPath,
@@ -119,10 +117,8 @@ mod create {
 }
 
 mod delete {
-    use io_free::{
-        fs::{Fs, FsError},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError};
     use io_vdir::{collection::delete::*, path::VdirPath};
 
     use crate::scripted::*;
@@ -150,10 +146,8 @@ mod delete {
 }
 
 mod list {
-    use io_free::{
-        fs::{Fs, FsError, path::FsKind},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{collection::list::*, path::VdirPath};
 
     use crate::scripted::*;
@@ -276,7 +270,8 @@ mod list {
 }
 
 mod rename {
-    use io_free::{fs::Fs, io::Io};
+    use io_free::io::Io;
+    use io_fs::Fs;
     use io_vdir::{collection::rename::*, path::VdirPath};
 
     use crate::scripted::*;
@@ -305,10 +300,8 @@ mod rename {
 }
 
 mod update {
-    use io_free::{
-        fs::{Fs, FsError},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError};
     use io_vdir::{
         collection::{VdirCollection, update::*},
         path::VdirPath,

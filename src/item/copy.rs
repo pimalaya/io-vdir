@@ -26,8 +26,8 @@
 //! };
 //!
 //! io_free::app! {
-//!     fs: io_free_hosts::fs::std;
-//!     random: io_free_hosts::random;
+//!     fs: io_fs_std;
+//!     random: io_random_std;
 //! }
 //!
 //! let mut app = App::new(&());
@@ -40,6 +40,7 @@
 use core::{error::Error, fmt};
 
 use io_free::io::Io;
+use io_fs::FsAsk;
 
 use crate::{
     coroutine::{VdirFsError, VdirIo, at, dir_sync, tmp_create, tmp_discard, tmp_rename, tmp_sync},

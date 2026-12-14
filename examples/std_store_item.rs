@@ -1,7 +1,7 @@
 //! # Store an item
 //!
 //! Stores an item in a Vdir collection, blocking, on a catalogue over
-//! io-free-hosts' std filesystem and random modules.
+//! io-fs-std's filesystem module and io-random-std's random module.
 //!
 //! Run with:
 //!
@@ -18,8 +18,8 @@ use io_vdir::{
 use tempfile::tempdir;
 
 io_free::app! {
-    fs: io_free_hosts::fs::std;
-    random: io_free_hosts::random;
+    fs: io_fs_std;
+    random: io_random_std;
 }
 
 fn main() {

@@ -5,7 +5,7 @@
 
 use core::{error::Error, fmt};
 
-use io_free::random::RandomError;
+use io_random::RandomError;
 
 use crate::{
     collection::{create::*, delete::*, list::*, rename::*, update::*},

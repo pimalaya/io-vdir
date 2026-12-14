@@ -17,45 +17,44 @@ use alloc::{string::String, vec::Vec};
 
 use io_free::{
     buffer::ReadBufferNone,
-    fs::{
-        Fs, FsError, FsOutput, FsYield,
-        dir::{FsDirEntry, FsDirRemoveParams},
-        file::{FsFileWriteMode, FsFileWriteParams},
-        path::{FsKind, FsMeta, FsPath, FsPathPair},
-    },
     pump::{Pump, PumpState},
+};
+use io_fs::{
+    Fs, FsError, FsOutput, FsYield,
+    dir::{FsDirEntry, FsDirRemoveParams},
+    file::{FsFileWriteMode, FsFileWriteParams},
+    path::{FsKind, FsMeta, FsPath, FsPathPair},
 };
 use io_vdir::item::VdirRandom;
 
 /// One filesystem request, as the coroutine asked it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Ask {
-    /// [`FsPathMeta`](io_free::fs::path::FsPathMeta) of this path.
+    /// [`FsPathMeta`](io_fs::path::FsPathMeta) of this path.
     Meta(String),
-    /// [`FsPathRename`](io_free::fs::path::FsPathRename) from, to.
+    /// [`FsPathRename`](io_fs::path::FsPathRename) from, to.
     Rename(String, String),
-    /// [`FsDirRead`](io_free::fs::dir::FsDirRead) of this path.
+    /// [`FsDirRead`](io_fs::dir::FsDirRead) of this path.
     DirRead(String),
-    /// [`FsDirCreate`](io_free::fs::dir::FsDirCreate) of this path.
+    /// [`FsDirCreate`](io_fs::dir::FsDirCreate) of this path.
     DirCreate(String),
-    /// Recursive [`FsDirRemove`](io_free::fs::dir::FsDirRemove) of this
-    /// path.
+    /// Recursive [`FsDirRemove`](io_fs::dir::FsDirRemove) of this path.
     DirRemove(String),
-    /// [`FsDirSync`](io_free::fs::dir::FsDirSync) of this path.
+    /// [`FsDirSync`](io_fs::dir::FsDirSync) of this path.
     DirSync(String),
-    /// [`FsFileRead`](io_free::fs::file::FsFileRead) of this path.
+    /// [`FsFileRead`](io_fs::file::FsFileRead) of this path.
     FileRead(String),
-    /// [`FsFileWrite`](io_free::fs::file::FsFileWrite) creating this path
-    /// new and empty ([`FsFileWriteMode::CreateNew`]).
+    /// [`FsFileWrite`](io_fs::file::FsFileWrite) creating this path new
+    /// and empty ([`FsFileWriteMode::CreateNew`]).
     FileCreate(String),
-    /// [`FsFileWrite`](io_free::fs::file::FsFileWrite) of these bytes as
-    /// the whole file at this path ([`FsFileWriteMode::Create`]).
+    /// [`FsFileWrite`](io_fs::file::FsFileWrite) of these bytes as the
+    /// whole file at this path ([`FsFileWriteMode::Create`]).
     FileWrite(String, Vec<u8>),
-    /// [`FsFileRemove`](io_free::fs::file::FsFileRemove) of this path.
+    /// [`FsFileRemove`](io_fs::file::FsFileRemove) of this path.
     FileRemove(String),
-    /// [`FsFileCopy`](io_free::fs::file::FsFileCopy) from, to.
+    /// [`FsFileCopy`](io_fs::file::FsFileCopy) from, to.
     FileCopy(String, String),
-    /// [`FsFileSync`](io_free::fs::file::FsFileSync) of this path.
+    /// [`FsFileSync`](io_fs::file::FsFileSync) of this path.
     FileSync(String),
 }
 
@@ -336,10 +335,9 @@ pub mod fs {
     use io_free::{
         app::{self, Serve, ServeAsync},
         buffer::HostBuffers,
-        fs::{Fs, FsYield},
         pump::Answer,
-        slot,
     };
+    use io_fs::{Fs, FsSlot, FsYield};
 
     use crate::scripted::{Ask, Reply, ask_of, output_of};
 
@@ -364,16 +362,16 @@ pub mod fs {
         }
     }
 
-    impl<V: app::Slot<slot::Fs, Vocab = Fs>> Serve<Fs, V> for ScriptedFs {
+    impl<V: app::Slot<FsSlot, Vocab = Fs>> Serve<Fs, V> for ScriptedFs {
         fn serve<B: HostBuffers>(&mut self, ask: FsYield, answer: Answer<'_, V, B>) {
             let ask = ask_of(ask);
             let reply = (self.answer)(&ask);
-            answer.reply(<V as app::Slot<slot::Fs>>::reply(output_of(&ask, reply)));
+            answer.reply(<V as app::Slot<FsSlot>>::reply(output_of(&ask, reply)));
             self.asks.push(ask);
         }
     }
 
-    impl<V: app::Slot<slot::Fs, Vocab = Fs>> ServeAsync<Fs, V> for ScriptedFs {
+    impl<V: app::Slot<FsSlot, Vocab = Fs>> ServeAsync<Fs, V> for ScriptedFs {
         async fn serve<B: HostBuffers>(&mut self, ask: FsYield, answer: Answer<'_, V, B>) {
             Serve::serve(self, ask, answer)
         }
@@ -381,7 +379,7 @@ pub mod fs {
 
     pub type Module<'a> = ScriptedFs;
 
-    pub type Slot = slot::Fs;
+    pub type Slot = FsSlot;
 }
 
 /// The random module of a test catalogue.
@@ -392,10 +390,9 @@ pub mod random {
         app::{self, Serve, ServeAsync},
         buffer::HostBuffers,
         pump::Answer,
-        random::RandomBytes,
-        slot,
         vocab::Yields,
     };
+    use io_random::{RandomBytes, RandomSlot};
     use io_vdir::item::VdirRandom;
 
     use crate::scripted::random;
@@ -435,5 +432,5 @@ pub mod random {
 
     pub type Module<'a> = ScriptedRandom;
 
-    pub type Slot = slot::Random;
+    pub type Slot = RandomSlot;
 }

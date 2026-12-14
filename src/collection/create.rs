@@ -25,8 +25,8 @@
 //! };
 //!
 //! io_free::app! {
-//!     fs: io_free_hosts::fs::std;
-//!     random: io_free_hosts::random;
+//!     fs: io_fs_std;
+//!     random: io_random_std;
 //! }
 //!
 //! let mut app = App::new(&());
@@ -42,6 +42,7 @@ use core::{error::Error, fmt};
 use alloc::vec::Vec;
 
 use io_free::io::Io;
+use io_fs::FsAsk;
 
 use crate::{
     collection::{COLOR, DESCRIPTION, DISPLAYNAME, VdirCollection, meta_publish},
@@ -91,7 +92,7 @@ impl From<VdirFsError> for VdirCollectionCreateError {
 /// A collection directory already there is no failure: its metadata
 /// files are written over. A temporary file already there fails the
 /// creation with
-/// [`FsError::AlreadyExists`](io_free::fs::FsError::AlreadyExists) naming
+/// [`FsError::AlreadyExists`](io_fs::FsError::AlreadyExists) naming
 /// it; a failure past the first temporary file removes those not renamed
 /// yet. Each creation needs a `random` given to no other operation.
 pub async fn vdir_collection_create<V: VdirIo>(

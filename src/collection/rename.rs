@@ -16,8 +16,8 @@
 //! };
 //!
 //! io_free::app! {
-//!     fs: io_free_hosts::fs::std;
-//!     random: io_free_hosts::random;
+//!     fs: io_fs_std;
+//!     random: io_random_std;
 //! }
 //!
 //! let mut app = App::new(&());

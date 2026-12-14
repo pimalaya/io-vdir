@@ -1,12 +1,12 @@
 //! # The filesystem side of the coroutine core
 //!
-//! The core itself (requests, vocabularies, driver, pump) lives in
-//! [io-free](io_free). Every coroutine of this crate is an `async fn`
-//! bounded by [`VdirIo`], the requests of io-free's filesystem group it
-//! asks, one path per request, so it runs over any vocabulary holding
-//! them: an application's catalogue holding a filesystem module, or
-//! io-free's own [`Fs`](io_free::fs::Fs) group for a host answering the
-//! filesystem only.
+//! The core itself (vocabularies, driver, pump) lives in [io-free](io_free),
+//! the filesystem requests in [io-fs](io_fs). Every coroutine of this crate
+//! is an `async fn` bounded by [`VdirIo`], the requests of io-fs's
+//! filesystem group it asks, one path per request, so it runs over any
+//! vocabulary holding them: an application's catalogue holding a
+//! filesystem module, or io-fs's own [`Fs`](io_fs::Fs) group for a host
+//! answering the filesystem only.
 //!
 //! Vdir asks nothing outside the filesystem: the random bytes a store, a
 //! copy or a collection create or update names its temporary files
@@ -23,18 +23,15 @@ use core::{error::Error, fmt};
 
 use alloc::vec::Vec;
 
-use io_free::{
-    fs::{
-        FsError,
-        dir::{FsDirCreate, FsDirEntry, FsDirRead, FsDirRemove, FsDirSync},
-        file::{
-            FsFileCopy, FsFileRead, FsFileRemove, FsFileSync, FsFileWrite, FsFileWriteMode,
-            FsFileWriteParams,
-        },
-        path::{FsKind, FsMeta, FsPathMeta, FsPathRename},
+use io_free::{io::Io, vocab::Yields};
+use io_fs::{
+    FsAsk, FsError,
+    dir::{FsDirCreate, FsDirEntry, FsDirRead, FsDirRemove, FsDirSync},
+    file::{
+        FsFileCopy, FsFileRead, FsFileRemove, FsFileSync, FsFileWrite, FsFileWriteMode,
+        FsFileWriteParams,
     },
-    io::Io,
-    vocab::Yields,
+    path::{FsKind, FsMeta, FsPathMeta, FsPathRename},
 };
 use log::warn;
 
@@ -78,7 +75,7 @@ impl Error for VdirFsError {
     }
 }
 
-/// What every Vdir coroutine asks: io-free's filesystem requests but the
+/// What every Vdir coroutine asks: io-fs's filesystem requests but the
 /// ranged reads and writes, the truncation and the canonicalization.
 pub trait VdirIo:
     Yields<FsPathMeta>

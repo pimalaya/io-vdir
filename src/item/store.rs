@@ -30,8 +30,8 @@
 //! };
 //!
 //! io_free::app! {
-//!     fs: io_free_hosts::fs::std;
-//!     random: io_free_hosts::random;
+//!     fs: io_fs_std;
+//!     random: io_random_std;
 //! }
 //!
 //! let mut app = App::new(&());
@@ -150,7 +150,7 @@ pub enum VdirItemStoreMode {
 /// when the id was minted, whatever the mode, or the store is
 /// conditional: a minted id is new, so anything under its name fails the
 /// store with
-/// [`FsError::AlreadyExists`](io_free::fs::FsError::AlreadyExists) naming
+/// [`FsError::AlreadyExists`](io_fs::FsError::AlreadyExists) naming
 /// it, and a refused store removes the temporary file. The rename then
 /// publishes the item, a rename failing removing the temporary file, and
 /// `collection` is flushed last: that flush failing fails the store

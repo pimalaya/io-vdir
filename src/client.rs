@@ -14,8 +14,8 @@
 //! use io_vdir::client::VdirRun;
 //!
 //! io_free::app! {
-//!     fs: io_free_hosts::fs::std;
-//!     random: io_free_hosts::random;
+//!     fs: io_fs_std;
+//!     random: io_random_std;
 //! }
 //!
 //! let mut app = App::new(&());
@@ -28,7 +28,7 @@ pub mod error;
 
 use alloc::{collections::BTreeSet, vec::Vec};
 
-use io_free::random::RandomIo;
+use io_random::RandomIo;
 
 use crate::{
     client::error::VdirClientError,

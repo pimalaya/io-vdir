@@ -18,11 +18,8 @@ use core::hash::{Hash, Hasher};
 
 use alloc::{string::String, vec::Vec};
 
-use io_free::{
-    io::Io,
-    random::{RandomBytes, RandomError},
-    vocab::Yields,
-};
+use io_free::{io::Io, vocab::Yields};
+use io_random::{RandomAsk, RandomBytes, RandomError};
 
 use crate::{
     coroutine::VdirFileMeta,

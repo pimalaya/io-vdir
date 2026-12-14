@@ -19,8 +19,8 @@
 //! };
 //!
 //! io_free::app! {
-//!     fs: io_free_hosts::fs::std;
-//!     random: io_free_hosts::random;
+//!     fs: io_fs_std;
+//!     random: io_random_std;
 //! }
 //!
 //! let mut app = App::new(&());
@@ -86,7 +86,7 @@ impl From<VdirFsError> for VdirCollectionUpdateError {
 /// flush. A missing collection directory is created before its first
 /// metadata file is written. A temporary file already there fails the
 /// update with
-/// [`FsError::AlreadyExists`](io_free::fs::FsError::AlreadyExists) naming
+/// [`FsError::AlreadyExists`](io_fs::FsError::AlreadyExists) naming
 /// it; a failure past the first temporary file removes those not renamed
 /// yet. Each update needs a `random` given to no other operation.
 pub async fn vdir_collection_update<V: VdirIo>(

@@ -169,15 +169,44 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-free?branch=master#7a2e402a7fb061aa4d5c6fe41de114f6428fc1e4"
 
 [[package]]
-name = "io-free-hosts"
+name = "io-fs"
 version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-fs?branch=master#62e073f6cd772ee7f61fb09828a9cfd43d451e22"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
+name = "io-fs-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-fs-std?branch=master#9cb244b9cbf02b97d14b1b481a9aac84edaf6f9a"
+dependencies = [
+ "io-free",
+ "io-fs",
+ "log",
+ "same-file",
+]
+
+[[package]]
+name = "io-random"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-random?branch=master#e6f1517b12880ddd86a48f1e0eec59d71cce6c7b"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
+name = "io-random-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-random-std?branch=master#03d2898683e8b8b0eb7545c24ef35670150fbd53"
 dependencies = [
  "getrandom",
  "io-free",
+ "io-random",
  "log",
- "same-file",
 ]
 
 [[package]]
@@ -186,7 +215,10 @@ version = "0.3.0"
 dependencies = [
  "env_logger",
  "io-free",
- "io-free-hosts",
+ "io-fs",
+ "io-fs-std",
+ "io-random",
+ "io-random-std",
  "log",
  "serde",
  "tempfile",
@@ -480,15 +512,3 @@ checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
 ]
-
-[[patch.unused]]
-name = "io-http"
-version = "0.9.0"
-
-[[patch.unused]]
-name = "io-oauth"
-version = "0.8.0"
-
-[[patch.unused]]
-name = "io-socks"
-version = "0.1.0"

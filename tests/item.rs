@@ -8,10 +8,8 @@ extern crate alloc;
 mod scripted;
 
 mod copy {
-    use io_free::{
-        fs::{Fs, FsError, path::FsKind},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{item::copy::*, path::VdirPath};
 
     use crate::scripted::*;
@@ -141,10 +139,8 @@ mod copy {
 }
 
 mod delete {
-    use io_free::{
-        fs::{Fs, FsError, path::FsKind},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{item::delete::*, path::VdirPath};
 
     use crate::scripted::*;
@@ -187,10 +183,8 @@ mod delete {
 }
 
 mod get {
-    use io_free::{
-        fs::{Fs, FsError, path::FsKind},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{
         coroutine::VdirFileMeta,
         item::{VdirItemKind, get::*},
@@ -270,10 +264,8 @@ mod get {
 mod list {
     use alloc::collections::BTreeSet;
 
-    use io_free::{
-        fs::{Fs, FsError, path::FsKind},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{
         coroutine::VdirFileMeta,
         item::{VdirItemEntry, VdirItemKind, list::*},
@@ -432,10 +424,8 @@ mod list {
 mod locate {
     use alloc::vec::Vec;
 
-    use io_free::{
-        fs::{Fs, FsError, path::FsKind},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{
         item::{VdirItemKind, list::*, locate::*},
         path::VdirPath,
@@ -525,10 +515,8 @@ mod locate {
 }
 
 mod r#move {
-    use io_free::{
-        fs::{Fs, FsError, path::FsKind},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{item::r#move::*, path::VdirPath};
 
     use crate::scripted::*;
@@ -563,10 +551,8 @@ mod r#move {
 mod read {
     use alloc::vec::Vec;
 
-    use io_free::{
-        fs::{Fs, FsError},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError};
     use io_vdir::{
         coroutine::VdirFileMeta,
         item::{VdirItemEntry, VdirItemKind, read::*},
@@ -658,10 +644,8 @@ mod read {
 }
 
 mod store {
-    use io_free::{
-        fs::{Fs, FsError, path::FsKind},
-        io::Io,
-    };
+    use io_free::io::Io;
+    use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{
         coroutine::VdirFileMeta,
         item::{VdirItemKind, VdirRandom, store::*},

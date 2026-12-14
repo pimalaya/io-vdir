@@ -1,11 +1,12 @@
 //! # End-to-end flow
 //!
-//! Runs every `VdirRun` command on a catalogue over io-free-hosts' std
-//! filesystem and random modules, in a freshly created tempdir.
+//! Runs every `VdirRun` command on a catalogue over io-fs-std's filesystem
+//! module and io-random-std's random module, in a freshly created tempdir.
 
 use std::{collections::BTreeSet, fs, path::Path};
 
-use io_free::{fs::FsError, run::Run};
+use io_free::run::Run;
+use io_fs::FsError;
 use io_vdir::{
     client::{VdirRun, error::VdirClientError},
     collection::{VdirCollection, list::VdirCollectionListError},
@@ -20,22 +21,21 @@ use tempfile::{TempDir, tempdir};
 const REPLACE: VdirItemStoreMode = VdirItemStoreMode::Replace;
 
 io_free::app! {
-    fs: io_free_hosts::fs::std;
-    random: io_free_hosts::random;
+    fs: io_fs_std;
+    random: io_random_std;
 }
 
-/// An fs module flushing nothing: io-free-hosts' own, the flush requests
+/// An fs module flushing nothing: io-fs-std's own, the flush requests
 /// acknowledged without reaching the disk.
 mod unsynced {
     use io_free::{
         app::{self, Serve},
         buffer::HostBuffers,
-        fs::{Fs, FsIo, FsYield, dir::FsDirSync, file::FsFileSync},
         pump::Answer,
-        slot,
         vocab::Yields,
     };
-    use io_free_hosts::fs::std::FsHostStd;
+    use io_fs::{Fs, FsIo, FsSlot, FsYield, dir::FsDirSync, file::FsFileSync};
+    use io_fs_std::FsHostStd;
 
     pub struct FsUnsynced(FsHostStd);
 
@@ -60,14 +60,14 @@ mod unsynced {
 
     pub type Module<'a> = FsUnsynced;
 
-    pub type Slot = slot::Fs;
+    pub type Slot = FsSlot;
 }
 
 /// A catalogue whose fs module acknowledges the flushes without flushing.
 mod skipping {
     io_free::app! {
         fs: crate::unsynced;
-        random: io_free_hosts::random;
+        random: io_random_std;
     }
 }
 
@@ -599,11 +599,11 @@ fn concurrent_metadata_updates_stage_on_distinct_files() {
     use io_free::{
         app::Serve,
         buffer::ReadBufferNone,
-        fs::{Fs, FsYield},
         io::Io,
         pump::{Pump, PumpState},
     };
-    use io_free_hosts::fs::std::FsHostStd;
+    use io_fs::{Fs, FsYield};
+    use io_fs_std::FsHostStd;
     use io_vdir::collection::update::vdir_collection_update;
 
     let dir = tempdir().expect("create tempdir");

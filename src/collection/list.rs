@@ -16,8 +16,8 @@
 //! use io_vdir::{client::VdirRun, path::VdirPath};
 //!
 //! io_free::app! {
-//!     fs: io_free_hosts::fs::std;
-//!     random: io_free_hosts::random;
+//!     fs: io_fs_std;
+//!     random: io_random_std;
 //! }
 //!
 //! let mut app = App::new(&());
@@ -35,10 +35,8 @@ use alloc::{
     string::{String, ToString},
 };
 
-use io_free::{
-    fs::{FsError, path::FsKind},
-    io::Io,
-};
+use io_free::io::Io;
+use io_fs::{FsAsk, FsError, path::FsKind};
 use log::trace;
 
 use crate::{
