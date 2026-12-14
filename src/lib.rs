@@ -8,7 +8,7 @@
 //! it needs (create this directory, read that file, rename it), one path
 //! per request, instead of performing them itself. The application owns
 //! the syscalls: its catalogue (`app!`) answers the requests, whatever
-//! the runtime (blocking, async, in-memory tests). The crate ships no
+//! the runtime (blocking or async). The crate ships no
 //! client building its own host.
 //!
 //! ## Layout

@@ -6,28 +6,34 @@ status: current
 
 # Testing
 
-Where the tests live and the host they run the coroutines on.
+Where the tests live and what they run on (GUIDELINES tests-002).
 
-### Requirement: Tests through the public API live in tests/
+### Requirement: Two levels of tests
 
-A test going through the public API SHALL live in tests/, grouped by topic into a few test binaries, one submodule per source module; src/ SHALL keep only the unit tests of private items. No item SHALL be made public for a test.
+Unit tests SHALL live in src/, in the `#[cfg(test)] mod tests` closing the file of the items they test, and touch no filesystem. Tests driving a public coroutine by hand SHALL live in tests/, in the binary of their area (tests/collection.rs, tests/item.rs), one submodule per source module, on the one hand driver of the crate (tests/scripted/mod.rs). Integration tests SHALL live in tests/integration.rs and run the commands through the public API on an `app!` catalogue over io-fs-std's filesystem and io-random-std's random modules in a temporary directory, never a real store. io-fs-std and io-random-std SHALL be dev-dependencies only. No item SHALL be made public for a test, and production code SHALL hold no test code.
 
-#### Scenario: A coroutine test
+#### Scenario: A pure function
 
-- GIVEN a test running a public coroutine on the scripted host
+- GIVEN a test of `VdirPath::join` or of `VdirClientError`'s messages
 - WHEN the crate is laid out
-- THEN the test lives in tests/, in the binary of its area (tests/collection.rs, tests/item.rs, tests/client.rs, tests/path.rs)
+- THEN the test lives in the `mod tests` closing src/path.rs or src/client/error.rs
 
-### Requirement: The scripted host
+#### Scenario: A coroutine
 
-The scripted host of tests/scripted/mod.rs SHALL run a coroutine with no filesystem: `script` and `run` check each request against the next step of a script, compared whole, and answer it with the step's reply, every step left unasked failing the test; `host` answers each request with a function instead. Every run SHALL tell the requests asked, in order. `random` SHALL give the `VdirRandom` of every name minted in tests, `0xab` bytes for the temporary file and `0xcd` bytes for the id.
+- GIVEN a test of `vdir_item_store` failing its rename
+- WHEN the crate is laid out
+- THEN the test lives in tests/item.rs, module `store`, and drives the coroutine by hand
 
-### Requirement: Commands run on test catalogues
+### Requirement: The hand driver
 
-The commands SHALL be tested on `app!` and `app_async!` catalogues, never on a client of the tests' own: tests/client.rs over the scripted modules of tests/scripted/mod.rs (`fs`, answering each request with a function and telling every request, `random`, giving the bytes of `random` and counting its draws), tests/integration.rs over io-fs-std's and io-random-std's modules in a temporary directory, never a real store. io-fs-std and io-random-std SHALL be dev-dependencies only.
+The hand driver of tests/scripted/mod.rs SHALL run a coroutine with no filesystem, resuming its `Pump` from the test: `script` and `run` check each request against the next step of a script, compared whole, and answer it with the step's reply, every step left unasked failing the test; `host` answers each request with a function instead. Every run SHALL tell the requests asked, in order. `random` SHALL give the `VdirRandom` of every name minted in tests, `0xab` bytes for the temporary file and `0xcd` bytes for the id.
+
+### Requirement: No module stands in for a host
+
+No test SHALL run a catalogue whose module is written for the tests (a scripted filesystem, a counting random module, a host skipping the flushes). Until owner question Q1 of the two-level-tests change is ruled, tests/client.rs keeps one such test, `only_an_operation_writing_a_file_of_its_own_draws_random_bytes`, on the scripted `fs` and `random` modules of tests/scripted/mod.rs: which commands draw is reachable no other way while the command bodies live inside `run_traits!`.
 
 #### Scenario: A test of a command
 
 - GIVEN a test calling `vdir_item_store` without an id
-- WHEN it runs on the scripted catalogue
-- THEN the random module answers one draw, and the item is named after the `0xcd` bytes
+- WHEN it runs in tests/integration.rs
+- THEN it runs on io-fs-std and io-random-std in a temporary directory, and the item is named after a UUID

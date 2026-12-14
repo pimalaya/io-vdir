@@ -20,6 +20,8 @@ use alloc::{string::String, vec::Vec};
 
 use io_free::{io::Io, vocab::Yields};
 use io_random::{RandomAsk, RandomBytes, RandomError};
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
 
 use crate::{
     coroutine::VdirFileMeta,
@@ -91,7 +93,7 @@ impl VdirRandom {
 ///
 /// Either an iCalendar component (`.ics`) or a vCard (`.vcf`).
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum VdirItemKind {
     /// iCalendar variant: event, task, alarm, or any valid iCalendar
     /// component.
@@ -126,7 +128,7 @@ impl VdirItemKind {
 /// never decodes them, leaving the choice of vCard or iCalendar
 /// parser to the caller.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct VdirItem {
     /// On-disk path of the item file.
     pub path: VdirPath,
@@ -170,7 +172,7 @@ impl AsRef<VdirPath> for VdirItem {
 
 /// A Vdir item as a listing names it, without its bytes.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct VdirItemEntry {
     /// Id of the item: its file stem.
     pub id: String,

@@ -262,13 +262,13 @@ mod get {
 }
 
 mod list {
-    use alloc::collections::BTreeSet;
+    use alloc::{collections::BTreeSet, vec::Vec};
 
     use io_free::io::Io;
     use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{
         coroutine::VdirFileMeta,
-        item::{VdirItemEntry, VdirItemKind, list::*},
+        item::{VdirItemEntry, VdirItemKind, list::*, read::VdirItemReadError},
         path::VdirPath,
     };
 
@@ -418,6 +418,69 @@ mod list {
         assert_eq!(reads.count(), 1);
         assert_eq!(stats.count(), 50);
         assert_eq!(run.asks.len(), 51, "a listing reads no item");
+    }
+
+    /// The steps of a listing of alice and bob whose read of alice is
+    /// refused.
+    fn listed_then_alice_refused() -> [Step; 5] {
+        [
+            Ask::dir_read("root/contacts").then(entries(&[
+                ("alice.vcf", FsKind::File),
+                ("bob.vcf", FsKind::File),
+            ])),
+            Ask::meta("root/contacts/alice.vcf").then(file(11, 1)),
+            Ask::meta("root/contacts/bob.vcf").then(file(11, 1)),
+            Ask::file_read("root/contacts/alice.vcf").fail(FsError::PermissionDenied),
+            Ask::file_read("root/contacts/bob.vcf").then(Reply::Bytes(b"BEGIN:VCARD".into())),
+        ]
+    }
+
+    #[test]
+    fn an_item_that_cannot_be_read_fails_the_listing_naming_it() {
+        let steps = listed_then_alice_refused();
+        let err = script(vdir_item_list_read(IO, &contacts()), &steps[..4]).unwrap_err();
+
+        let VdirItemListError::Read(VdirItemReadError::Fs(err)) = err else {
+            panic!("expected a read failure, got {err:?}");
+        };
+        assert!(matches!(err.err, FsError::PermissionDenied), "{err:?}");
+        assert_eq!(err.path.as_str(), "root/contacts/alice.vcf");
+    }
+
+    #[test]
+    fn an_item_that_cannot_be_read_is_reported_beside_the_listed_ones() {
+        let steps = listed_then_alice_refused();
+        let out = script(vdir_item_list_read_readable(IO, &contacts()), &steps).unwrap();
+
+        let ids: Vec<_> = out.items.iter().filter_map(|item| item.id()).collect();
+        assert_eq!(ids, ["bob"]);
+
+        let unreadable: Vec<_> = out
+            .unreadable
+            .iter()
+            .map(|(entry, err)| (entry.id.as_str(), matches!(err, FsError::PermissionDenied)))
+            .collect();
+        assert_eq!(unreadable, [("alice", true)]);
+    }
+
+    #[test]
+    fn a_listing_and_read_of_a_path_that_is_no_directory_fails_naming_it() {
+        let steps = [
+            Ask::dir_read("root/contacts").fail(FsError::NotFound),
+            Ask::meta("root/contacts").then(Reply::Kind(FsKind::File)),
+        ];
+
+        let err = script(vdir_item_list_read(IO, &contacts()), &steps).unwrap_err();
+        assert!(
+            matches!(&err, VdirItemListError::NotDir(path) if *path == contacts()),
+            "{err:?}"
+        );
+
+        let err = script(vdir_item_list_read_readable(IO, &contacts()), &steps).unwrap_err();
+        assert!(
+            matches!(&err, VdirItemListError::NotDir(path) if *path == contacts()),
+            "{err:?}"
+        );
     }
 }
 
@@ -630,6 +693,24 @@ mod read {
         assert_eq!(ids, ["bob"]);
     }
 
+    #[test]
+    fn a_readable_read_reports_a_vanished_entry_as_not_found() {
+        let entries = [entry("alice"), entry("bob")];
+        let steps = [
+            Ask::file_read("root/contacts/alice.vcf").fail(FsError::NotFound),
+            Ask::file_read("root/contacts/bob.vcf").then(Reply::Bytes(b"BEGIN:VCARD".into())),
+        ];
+
+        let out = script(vdir_item_read_readable(IO, &entries), &steps).unwrap();
+        let ids: Vec<_> = out.items.iter().filter_map(|item| item.id()).collect();
+        assert_eq!(ids, ["bob"]);
+
+        let unreadable: Vec<_> = out.unreadable.into_iter().collect();
+        assert_eq!(unreadable.len(), 1);
+        assert_eq!(unreadable[0].0, entries[0]);
+        assert!(matches!(unreadable[0].1, FsError::NotFound));
+    }
+
     fn entry(id: &str) -> VdirItemEntry {
         VdirItemEntry {
             id: id.into(),
@@ -644,6 +725,8 @@ mod read {
 }
 
 mod store {
+    use alloc::vec;
+
     use io_free::io::Io;
     use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{
@@ -841,7 +924,7 @@ mod store {
     fn the_item_reaches_the_host_without_a_copy() {
         let contacts = VdirPath::from("root/contacts");
         let random = random();
-        let contents = alloc::vec![b'x'; 4096];
+        let contents = vec![b'x'; 4096];
         let given = contents.as_ptr();
         let mode = VdirItemStoreMode::Replace;
         let kind = VdirItemKind::Vcard;

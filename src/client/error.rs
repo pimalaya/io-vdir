@@ -173,3 +173,43 @@ impl From<RandomError> for VdirClientError {
         Self::Random(err)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use core::error::Error;
+
+    use alloc::string::ToString;
+
+    use io_fs::FsError;
+    use io_random::RandomError;
+
+    use crate::{
+        client::error::VdirClientError, coroutine::VdirFsError, item::read::VdirItemReadError,
+    };
+
+    /// Each message of a chain says its own level once: a forwarding
+    /// variant reads as the error it wraps, a filesystem error names its
+    /// path and leaves its cause to `source`.
+    #[test]
+    fn an_error_chain_says_each_level_once() {
+        let fs = VdirFsError::new("/root/a.vcf".to_string(), FsError::NotFound);
+        let err = VdirClientError::ItemRead(VdirItemReadError::Fs(fs));
+        assert_eq!(
+            err.to_string(),
+            "Vdir filesystem request on /root/a.vcf failed"
+        );
+        let source = err.source().unwrap();
+        assert_eq!(source.to_string(), "Path not found");
+        assert!(source.source().is_none());
+
+        let err = VdirClientError::Random(RandomError::Unavailable);
+        assert_eq!(
+            err.to_string(),
+            "Failed to gather randomness for new file names"
+        );
+        assert_eq!(
+            err.source().unwrap().to_string(),
+            "No secure source of random bytes on the host"
+        );
+    }
+}

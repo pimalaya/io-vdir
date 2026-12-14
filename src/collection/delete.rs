@@ -7,12 +7,13 @@
 //! ```rust,no_run
 //! # #[cfg(feature = "client")]
 //! # {
+//! use io_free::app;
 //! use io_vdir::{
 //!     client::VdirRun,
 //!     path::VdirPath,
 //! };
 //!
-//! io_free::app! {
+//! app! {
 //!     fs: io_fs_std;
 //!     random: io_random_std;
 //! }

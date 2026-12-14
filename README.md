@@ -38,13 +38,14 @@ The library implements the [Vdir storage format](https://vdirsyncer.pimutils.org
 An application declares its catalogue once with io-free's `app!`, its filesystem and random modules from [io-fs-std](https://github.com/pimalaya/io-fs-std) and [io-random-std](https://github.com/pimalaya/io-random-std) or its own, then calls the commands of `VdirRun` on it:
 
 ```rust,ignore
+use io_free::app;
 use io_vdir::{
     client::VdirRun,
     item::{VdirItemKind, store::VdirItemStoreMode},
     path::VdirPath,
 };
 
-io_free::app! {
+app! {
     fs: io_fs_std;
     random: io_random_std;
 }

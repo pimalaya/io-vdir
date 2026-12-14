@@ -11,7 +11,7 @@
 
 #![allow(dead_code)]
 
-use core::{future::Future, pin::pin};
+use core::{future::Future, pin::pin, time::Duration};
 
 use alloc::{string::String, vec::Vec};
 
@@ -190,7 +190,7 @@ pub fn file(len: u64, secs: u64) -> Reply {
     Reply::Meta(FsMeta {
         kind: FsKind::File,
         len,
-        modified: Some(core::time::Duration::from_secs(secs)),
+        modified: Some(Duration::from_secs(secs)),
         inode: 0,
     })
 }
@@ -333,7 +333,7 @@ pub mod fs {
     use alloc::{boxed::Box, vec::Vec};
 
     use io_free::{
-        app::{self, Serve, ServeAsync},
+        app::{self, Serve},
         buffer::HostBuffers,
         pump::Answer,
     };
@@ -371,12 +371,6 @@ pub mod fs {
         }
     }
 
-    impl<V: app::Slot<FsSlot, Vocab = Fs>> ServeAsync<Fs, V> for ScriptedFs {
-        async fn serve<B: HostBuffers>(&mut self, ask: FsYield, answer: Answer<'_, V, B>) {
-            Serve::serve(self, ask, answer)
-        }
-    }
-
     pub type Module<'a> = ScriptedFs;
 
     pub type Slot = FsSlot;
@@ -387,7 +381,7 @@ pub mod random {
     use alloc::vec::Vec;
 
     use io_free::{
-        app::{self, Serve, ServeAsync},
+        app::{self, Serve},
         buffer::HostBuffers,
         pump::Answer,
         vocab::Yields,
@@ -421,12 +415,6 @@ pub mod random {
 
             self.drawn += 1;
             answer.reply(V::reply(Ok(bytes)));
-        }
-    }
-
-    impl<V: Yields<RandomBytes>> ServeAsync<RandomBytes, V> for ScriptedRandom {
-        async fn serve<B: HostBuffers>(&mut self, len: usize, answer: Answer<'_, V, B>) {
-            Serve::serve(self, len, answer)
         }
     }
 

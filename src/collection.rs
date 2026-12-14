@@ -18,6 +18,8 @@ use core::hash::{Hash, Hasher};
 use alloc::{string::String, vec::Vec};
 
 use io_free::io::Io;
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
 
 use crate::{
     coroutine::{
@@ -52,7 +54,7 @@ pub(crate) const COLOR: &str = "color";
 ///
 /// [metadata]: https://vdirsyncer.pimutils.org/en/stable/vdir.html#metadata
 #[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct VdirCollection {
     /// On-disk directory of the collection.
     pub path: VdirPath,

@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   let mut client = VdirClient::new(root.clone());
   let collections = client.list_collections()?;
   // after
-  io_free::app! {
+  use io_free::app;
+
+  app! {
       fs: io_fs_std;
       random: io_random_std;
   }

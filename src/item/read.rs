@@ -15,12 +15,13 @@
 //! ```rust,no_run
 //! # #[cfg(feature = "client")]
 //! # {
+//! use io_free::app;
 //! use io_vdir::{
 //!     client::VdirRun,
 //!     path::VdirPath,
 //! };
 //!
-//! io_free::app! {
+//! app! {
 //!     fs: io_fs_std;
 //!     random: io_random_std;
 //! }
@@ -37,7 +38,10 @@
 
 use core::{error::Error, fmt};
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 
 use io_free::io::Io;
 use io_fs::{FsAsk, FsError};
@@ -153,7 +157,7 @@ pub async fn vdir_item_read<V: VdirIo>(
 }
 
 /// The item of `entry` holding `contents`.
-fn item(entry: &VdirItemEntry, contents: alloc::vec::Vec<u8>) -> VdirItem {
+fn item(entry: &VdirItemEntry, contents: Vec<u8>) -> VdirItem {
     VdirItem {
         path: entry.path.clone(),
         kind: entry.kind,

@@ -9,6 +9,8 @@
 //! cargo run --example std_store_item
 //! ```
 
+use env_logger::try_init;
+use io_free::app;
 use io_vdir::{
     client::VdirRun,
     collection::VdirCollection,
@@ -17,13 +19,13 @@ use io_vdir::{
 };
 use tempfile::tempdir;
 
-io_free::app! {
+app! {
     fs: io_fs_std;
     random: io_random_std;
 }
 
 fn main() {
-    let _ = env_logger::try_init();
+    let _ = try_init();
 
     let tmp = tempdir().unwrap();
     let root = VdirPath::new(tmp.path().to_string_lossy().into_owned());

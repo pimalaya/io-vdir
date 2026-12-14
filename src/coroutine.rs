@@ -34,6 +34,8 @@ use io_fs::{
     path::{FsKind, FsMeta, FsPathMeta, FsPathRename},
 };
 use log::warn;
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
 
 use crate::path::VdirPath;
 
@@ -110,7 +112,7 @@ impl<V> VdirIo for V where
 /// What a stat tells about a file: enough to tell an unchanged file
 /// from a rewritten one.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct VdirFileMeta {
     /// Size in bytes.
     pub size: u64,

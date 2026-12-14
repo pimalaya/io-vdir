@@ -11,9 +11,10 @@
 //! update) first draw their [`VdirRandom`] from the random module.
 //!
 //! ```rust,ignore
+//! use io_free::app;
 //! use io_vdir::client::VdirRun;
 //!
-//! io_free::app! {
+//! app! {
 //!     fs: io_fs_std;
 //!     random: io_random_std;
 //! }
@@ -28,6 +29,7 @@ pub mod error;
 
 use alloc::{collections::BTreeSet, vec::Vec};
 
+use io_free::run_traits;
 use io_random::RandomIo;
 
 use crate::{
@@ -47,7 +49,7 @@ pub trait VdirClientIo: VdirIo + RandomIo {}
 
 impl<V: VdirIo + RandomIo> VdirClientIo for V {}
 
-io_free::run_traits! {
+run_traits! {
     /// The Vdir operations, run blocking on a catalogue.
     ///
     /// Each operation that may write a file of its own draws fresh random

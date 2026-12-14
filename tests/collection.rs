@@ -146,6 +146,8 @@ mod delete {
 }
 
 mod list {
+    use core::fmt;
+
     use io_free::io::Io;
     use io_fs::{Fs, FsError, path::FsKind};
     use io_vdir::{collection::list::*, path::VdirPath};
@@ -238,7 +240,7 @@ mod list {
     #[test]
     fn a_metadata_name_that_is_no_file_gives_no_value() {
         let root = VdirPath::from("root");
-        let err = || FsError::failed(core::fmt::Error);
+        let err = || FsError::failed(fmt::Error);
         let steps = [
             Ask::dir_read("root").then(entries(&[("contacts", FsKind::Dir)])),
             Ask::file_read("root/contacts/displayname").fail(err()),
