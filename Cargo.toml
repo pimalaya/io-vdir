@@ -62,16 +62,16 @@ secrecy = { version = "0.10", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 
 [patch.crates-io]
-io-env = { git = "https://github.com/pimalaya/io-env", branch = "master" }
-io-free = { git = "https://github.com/pimalaya/io-free", branch = "master" }
-io-fs = { git = "https://github.com/pimalaya/io-fs", branch = "master" }
-io-fs-std = { git = "https://github.com/pimalaya/io-fs-std", branch = "master" }
-io-notify = { git = "https://github.com/pimalaya/io-notify", branch = "master" }
+io-env = { git = "https://github.com/io-free/io-env", branch = "master" }
+io-free = { git = "https://github.com/io-free/io-free", branch = "master" }
+io-fs = { git = "https://github.com/io-free/io-fs", branch = "master" }
+io-fs-std = { git = "https://github.com/io-free/io-fs-std", branch = "master" }
+io-notify = { git = "https://github.com/io-free/io-notify", branch = "master" }
 io-pim = { git = "https://github.com/pimalaya/io-pim", branch = "master" }
-io-process = { git = "https://github.com/pimalaya/io-process", branch = "master" }
-io-process-std = { git = "https://github.com/pimalaya/io-process-std", branch = "master" }
-io-random = { git = "https://github.com/pimalaya/io-random", branch = "master" }
-io-random-std = { git = "https://github.com/pimalaya/io-random-std", branch = "master" }
-io-sasl = { git = "https://github.com/pimalaya/io-sasl", branch = "master" }
-io-time = { git = "https://github.com/pimalaya/io-time", branch = "master" }
+io-process = { git = "https://github.com/io-free/io-process", branch = "master" }
+io-process-std = { git = "https://github.com/io-free/io-process-std", branch = "master" }
+io-random = { git = "https://github.com/io-free/io-random", branch = "master" }
+io-random-std = { git = "https://github.com/io-free/io-random-std", branch = "master" }
+io-sasl = { git = "https://github.com/io-free/io-sasl", branch = "master" }
+io-time = { git = "https://github.com/io-free/io-time", branch = "master" }
 pimalaya-config = { git = "https://github.com/pimalaya/config", branch = "master" }

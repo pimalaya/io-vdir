@@ -4,8 +4,8 @@ Vdir client library for Rust
 
 This library is composed of 2 layers, both no_std:
 
-- Low-level **I/O-free** coroutines: async functions on [io-free](https://github.com/pimalaya/io-free), [io-fs](https://github.com/pimalaya/io-fs) and [io-random](https://github.com/pimalaya/io-random) containing the whole Vdir logic, usable anywhere
-- High-level **commands** (`client`, enabled by default): `VdirRun` and `VdirRunAsync`, io-free's runners extended with every Vdir operation, called on the application's `app!` catalogue; the filesystem and the random bytes belong to its modules ([io-fs-std](https://github.com/pimalaya/io-fs-std) and [io-random-std](https://github.com/pimalaya/io-random-std) are some)
+- Low-level **I/O-free** coroutines: async functions on [io-free](https://github.com/io-free/io-free), [io-fs](https://github.com/io-free/io-fs) and [io-random](https://github.com/io-free/io-random) containing the whole Vdir logic, usable anywhere
+- High-level **commands** (`client`, enabled by default): `VdirRun` and `VdirRunAsync`, io-free's runners extended with every Vdir operation, called on the application's `app!` catalogue; the filesystem and the random bytes belong to its modules ([io-fs-std](https://github.com/io-free/io-fs-std) and [io-random-std](https://github.com/io-free/io-random-std) are some)
 
 ## Table of contents
 
@@ -36,7 +36,7 @@ The library implements the [Vdir storage format](https://vdirsyncer.pimutils.org
 
 ## Usage
 
-An application declares its catalogue once with io-free's `app!`, its filesystem and random modules from [io-fs-std](https://github.com/pimalaya/io-fs-std) and [io-random-std](https://github.com/pimalaya/io-random-std) or its own, then calls the commands of `VdirRun` on it:
+An application declares its catalogue once with io-free's `app!`, its filesystem and random modules from [io-fs-std](https://github.com/io-free/io-fs-std) and [io-random-std](https://github.com/io-free/io-random-std) or its own, then calls the commands of `VdirRun` on it:
 
 ```rust,ignore
 use io_free::app;
