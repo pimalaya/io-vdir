@@ -9,3 +9,11 @@ allow = [
   "MIT",
   "Unicode-3.0",
 ]
+
+[advisories]
+# chrono is unmaintained, not vulnerable, with no maintained release to
+# move to. It is a development dependency and comes with io-pim, whose
+# dates it holds.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, reached through io-pim" },
+]

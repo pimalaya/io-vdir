@@ -2,10 +2,10 @@
 
 Vdir client library for Rust
 
-This library is composed of 2 feature-gated layers:
+This library is composed of 2 layers, both no_std:
 
-- Low-level **I/O-free** coroutines: no_std-compatible state machines containing the whole Vdir logic, usable anywhere
-- Mid-level **standard client**: a blocking client that runs the coroutines against the local filesystem for you
+- Low-level **I/O-free** coroutines: async functions on [io-free](https://github.com/pimalaya/io-free), [io-fs](https://github.com/pimalaya/io-fs) and [io-random](https://github.com/pimalaya/io-random) containing the whole Vdir logic, usable anywhere
+- High-level **commands** (`client`, enabled by default): `VdirRun` and `VdirRunAsync`, io-free's runners extended with every Vdir operation, called on the application's `app!` catalogue; the filesystem and the random bytes belong to its modules ([io-fs-std](https://github.com/pimalaya/io-fs-std) and [io-random-std](https://github.com/pimalaya/io-random-std) are some)
 
 ## Table of contents
 
@@ -21,10 +21,11 @@ This library is composed of 2 feature-gated layers:
 
 ## Features
 
-- **I/O-free core**: state machines carrying the whole Vdir logic, with no filesystem calls and no async runtime, so the same operations drive blocking, async or test harnesses.
-- **Standard client**: a blocking client running every operation against the local filesystem (requires `client` feature).
+- **I/O-free core**: async coroutines carrying the whole Vdir logic, asking io-fs's filesystem requests one path at a time and given their randomness before they run, with no filesystem calls and no async runtime, so the same operations drive blocking, async or test harnesses.
+- **Commands on any runtime**: blocking or async, the same commands run on the application's catalogue, whatever its filesystem and random modules (requires `client` feature, no_std).
 - **Collections**: create, delete, list, rename and update collection directories, including the optional display name, description and color metadata markers.
-- **Items**: store, get, list, read, locate, copy, move and delete contact and calendar files, written atomically through a temporary file and a rename. A listing names the items with their stat and reads none, and a store can be made conditional on that stat.
+- **Items**: store, get, list, read, locate, copy, move and delete contact and calendar files, written atomically through a temporary file and a rename, flushed to stable storage unless the application's filesystem module skips the flushes. A listing names the items with their stat and reads none, and a store can be made conditional on that stat.
+- **io-pim backend** (requires `pim` feature, no_std): `pim::VdirPimConfig` serves the collections of a root as address books, and their `.vcf` files as cards, through the contact capabilities of [io-pim](https://github.com/pimalaya/io-pim). With the `ical` feature, it serves them as calendars too, and their `.ics` files as events.
 
 > [!TIP]
 > Each layer is toggled through a cargo feature; the default set is listed in [Cargo.toml](./Cargo.toml) and on [docs.rs](https://docs.rs/crate/io-vdir/latest/features).
@@ -34,6 +35,32 @@ This library is composed of 2 feature-gated layers:
 The library implements the [Vdir storage format](https://vdirsyncer.pimutils.org/en/stable/vdir.html): collections are directories, items are files inside them, and metadata lives in a small set of marker files. Items are either contacts ([vCard](https://www.rfc-editor.org/rfc/rfc6350)) or calendar objects ([iCalendar](https://www.rfc-editor.org/rfc/rfc5545)); io-vdir treats them as opaque bytes and leaves parsing to the consumer.
 
 ## Usage
+
+An application declares its catalogue once with io-free's `app!`, its filesystem and random modules from [io-fs-std](https://github.com/pimalaya/io-fs-std) and [io-random-std](https://github.com/pimalaya/io-random-std) or its own, then calls the commands of `VdirRun` on it:
+
+```rust,ignore
+use io_free::app;
+use io_vdir::{
+    client::VdirRun,
+    item::{VdirItemKind, store::VdirItemStoreMode},
+    path::VdirPath,
+};
+
+app! {
+    fs: io_fs_std;
+    random: io_random_std;
+}
+
+let mut app = App::new(&());
+let contacts = VdirPath::from("/home/me/contacts/default");
+
+let vcard = b"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n".to_vec();
+let mode = VdirItemStoreMode::Replace;
+let stored = app.vdir_item_store(&contacts, None, VdirItemKind::Vcard, vcard, mode)?;
+let items = app.vdir_item_list_read(&contacts)?;
+```
+
+An async catalogue (`app_async!`) runs the same commands through `VdirRunAsync`, each a `Send` future.
 
 See documentation at [docs.rs](https://docs.rs/io-vdir/latest/io_vdir).
 

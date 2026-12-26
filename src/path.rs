@@ -1,8 +1,13 @@
+//! # Vdir paths
+//!
 //! Forward-slash separated path used by Vdir coroutines.
 
 use core::fmt;
 
 use alloc::string::String;
+
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
 
 /// Forward-slash separated path.
 ///
@@ -10,7 +15,7 @@ use alloc::string::String;
 /// `/`-paths on both Unix and Windows, so no boundary conversion is
 /// needed in the client layer.
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
 pub struct VdirPath(String);
 
@@ -121,13 +126,6 @@ impl AsRef<str> for VdirPath {
     }
 }
 
-#[cfg(feature = "client")]
-impl AsRef<std::path::Path> for VdirPath {
-    fn as_ref(&self) -> &std::path::Path {
-        std::path::Path::new(&self.0)
-    }
-}
-
 /// Returns `true` when `stem` can take an extension and stay one path
 /// component: not empty, no NUL and no path separator.
 pub(crate) fn is_stem(stem: &str) -> bool {
@@ -144,33 +142,26 @@ pub(crate) fn is_name(name: &str) -> bool {
     is_stem(name) && !name.starts_with('.')
 }
 
+/// Returns `true` when `name` is one directory name: one path component
+/// that is the whole of it, neither empty, `.` nor `..`, and holding no
+/// path separator, a trailing one included.
+///
+/// Joined to the root of a store, any other name reaches out of it, the
+/// root itself, or below one of its collections. A name starting with a
+/// dot is one, though no listing shows its directory.
+pub fn is_dir_name(name: &str) -> bool {
+    if matches!(name, "" | "." | "..") || name.contains('/') {
+        return false;
+    }
+
+    !(cfg!(windows) && name.contains(['\\', ':']))
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
 
-    use crate::path::{VdirPath, is_name, is_stem};
-
-    #[test]
-    fn is_stem_refuses_only_what_leaves() {
-        for stem in ["alice", "a.b", "a b", "displayname", ".alice", ".."] {
-            assert!(is_stem(stem), "{stem:?}");
-        }
-
-        for stem in ["", "a/b", "/a", "a/", "../a", "a\0b"] {
-            assert!(!is_stem(stem), "{stem:?}");
-        }
-    }
-
-    #[test]
-    fn is_name_refuses_what_leaves_or_hides() {
-        for name in ["alice", "a.b", "a b"] {
-            assert!(is_name(name), "{name:?}");
-        }
-
-        for name in ["", ".", "..", ".alice", "a/b", "/a", "a/", "a\0b"] {
-            assert!(!is_name(name), "{name:?}");
-        }
-    }
+    use crate::path::{VdirPath, is_dir_name, is_name, is_stem};
 
     #[test]
     fn join_inserts_separator() {
@@ -225,5 +216,38 @@ mod tests {
         let p = VdirPath::new("/a//b/");
         let parts: Vec<&str> = p.components().collect();
         assert_eq!(parts, ["a", "b"]);
+    }
+
+    #[test]
+    fn is_stem_refuses_only_what_leaves() {
+        for stem in ["alice", "a.b", "a b", "displayname", ".alice", ".."] {
+            assert!(is_stem(stem), "{stem:?}");
+        }
+
+        for stem in ["", "a/b", "/a", "a/", "../a", "a\0b"] {
+            assert!(!is_stem(stem), "{stem:?}");
+        }
+    }
+
+    #[test]
+    fn is_name_refuses_what_leaves_or_hides() {
+        for name in ["alice", "a.b", "a b"] {
+            assert!(is_name(name), "{name:?}");
+        }
+
+        for name in ["", ".", "..", ".alice", "a/b", "/a", "a/", "a\0b"] {
+            assert!(!is_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn is_dir_name_refuses_what_leaves_the_root() {
+        for name in ["work", "a.b", "a b", ".work", "...", "a\0b"] {
+            assert!(is_dir_name(name), "{name:?}");
+        }
+
+        for name in ["", ".", "..", "work/", "/work", "a/b", "../work", "./work"] {
+            assert!(!is_dir_name(name), "{name:?}");
+        }
     }
 }

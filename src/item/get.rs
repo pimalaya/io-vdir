@@ -1,277 +1,112 @@
+//! # Item get
+//!
 //! I/O-free coroutine fetching a Vdir item by its ID.
 //!
-//! Locates the item file via [`VdirItemLocate`], stats it, then reads
+//! Locates the item file via [`vdir_item_locate`], stats it, then reads
 //! its contents. The stat comes first, so an item rewritten in between
 //! carries a stale stat and a conditional store of it is refused.
 //!
-//! # Example
+//! [`vdir_item_locate`]: crate::item::locate::vdir_item_locate
+//!
+//! ## Example
 //!
 //! ```rust,no_run
-//! use std::{collections::BTreeMap, fs};
+//! # #[cfg(feature = "client")]
+//! # {
+//! use io_free::app;
+//! use io_vdir::{client::VdirRun, path::VdirPath};
 //!
-//! use io_vdir::{coroutine::*, item::get::*};
+//! app! {
+//!     fs: io_fs_std;
+//!     random: io_random_std;
+//! }
 //!
-//! let opts = VdirItemGetOptions::default();
-//! let mut coroutine = VdirItemGet::new("/tmp/vdir/contacts", "alice", opts);
-//! let mut arg = None;
-//!
-//! let item = loop {
-//!     match coroutine.resume(arg.take()) {
-//!         VdirCoroutineState::Yielded(VdirYield::WantsFileExists(paths)) => {
-//!             let map = paths
-//!                 .into_iter()
-//!                 .map(|p| {
-//!                     let ok = fs::metadata(p.as_str()).map(|m| m.is_file()).unwrap_or(false);
-//!                     (p, ok)
-//!                 })
-//!                 .collect();
-//!             arg = Some(VdirReply::FileExists(map));
-//!         }
-//!         VdirCoroutineState::Yielded(VdirYield::WantsFileMeta(paths)) => {
-//!             let mut map = BTreeMap::new();
-//!             for path in paths {
-//!                 match fs::metadata(path.as_str()) {
-//!                     Ok(meta) if meta.is_file() => {
-//!                         // fill the mtime and the inode in real code
-//!                         let size = meta.len();
-//!                         map.insert(path, VdirFileMeta { size, ..Default::default() });
-//!                     }
-//!                     _ => {}
-//!                 }
-//!             }
-//!             arg = Some(VdirReply::FileMeta(map));
-//!         }
-//!         VdirCoroutineState::Yielded(VdirYield::WantsFileRead(paths)) => {
-//!             let mut map = BTreeMap::new();
-//!             for path in paths {
-//!                 if let Ok(bytes) = fs::read(path.as_str()) {
-//!                     map.insert(path, bytes);
-//!                 }
-//!             }
-//!             arg = Some(VdirReply::FileRead(map));
-//!         }
-//!         VdirCoroutineState::Complete(Ok(item)) => break item,
-//!         VdirCoroutineState::Complete(Err(err)) => panic!("{err}"),
-//!         state => panic!("unexpected state {state:?}"),
-//!     }
-//! };
+//! let mut app = App::new(&());
+//! let contacts = VdirPath::from("/tmp/vdir/contacts");
+//! let item = app.vdir_item_get(&contacts, "alice").unwrap();
 //!
 //! println!("{} bytes", item.contents.len());
+//! # }
 //! ```
 
-use core::{fmt, mem};
+use core::{error::Error, fmt};
 
-use alloc::{collections::BTreeSet, string::ToString};
-
-use thiserror::Error;
+use io_free::io::Io;
+use io_fs::FsAsk;
 
 use crate::{
-    coroutine::*,
-    item::{VdirItem, VdirItemKind, locate::*},
+    coroutine::{VdirFsError, VdirIo, at, file_meta},
+    item::{VdirItem, locate::*},
     path::VdirPath,
-    vdir_try,
 };
 
-/// Failure causes during a [`VdirItemGet`] step.
-#[derive(Clone, Debug, Error)]
+/// Failure causes of [`vdir_item_get`].
+#[derive(Clone, Debug)]
 pub enum VdirItemGetError {
-    /// The driver fed back a reply that does not match the pending
-    /// request.
-    #[error("Vdir item get failed: unexpected arg {0:?}")]
-    UnexpectedArg(Option<VdirReply>),
-
     /// The inner locate coroutine failed.
-    #[error(transparent)]
-    Locate(#[from] VdirItemLocateError),
+    Locate(VdirItemLocateError),
 
-    /// The driver could not stat or read the located item file.
-    #[error("Vdir item get failed: cannot read item file {0}")]
+    /// The located item file is no longer a regular file, or cannot be
+    /// stat'd.
     Unreadable(VdirPath),
+
+    /// The stat was interrupted, or the read of the located item file
+    /// failed.
+    Fs(VdirFsError),
 }
 
-/// Options for [`VdirItemGet::new`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct VdirItemGetOptions {}
-
-/// Locates a Vdir item by ID and reads its contents.
-#[derive(Debug)]
-pub struct VdirItemGet {
-    state: State,
-    #[allow(dead_code)]
-    opts: VdirItemGetOptions,
-}
-
-impl VdirItemGet {
-    /// Creates a new coroutine that will retrieve item `id` from
-    /// `collection`.
-    pub fn new(
-        collection: impl Into<VdirPath>,
-        id: impl ToString,
-        opts: VdirItemGetOptions,
-    ) -> Self {
-        Self {
-            opts,
-            state: State::Locate(VdirItemLocate::new(
-                collection,
-                id,
-                VdirItemLocateOptions::default(),
-            )),
-        }
-    }
-}
-
-impl VdirCoroutine for VdirItemGet {
-    type Yield = VdirYield;
-    type Return = Result<VdirItem, VdirItemGetError>;
-
-    fn resume(&mut self, arg: Option<VdirReply>) -> VdirCoroutineState<Self::Yield, Self::Return> {
-        match (&mut self.state, arg) {
-            (State::Locate(c), arg) => {
-                let out = vdir_try!(c, arg);
-                let paths = BTreeSet::from_iter([out.path.clone()]);
-                self.state = State::Stat {
-                    path: out.path,
-                    kind: out.kind,
-                };
-                VdirCoroutineState::Yielded(VdirYield::WantsFileMeta(paths))
-            }
-            (State::Stat { path, kind }, Some(VdirReply::FileMeta(metas))) => {
-                let path = mem::take(path);
-                let kind = *kind;
-
-                let Some(meta) = metas.get(&path).copied() else {
-                    let err = VdirItemGetError::Unreadable(path);
-                    return VdirCoroutineState::Complete(Err(err));
-                };
-
-                let paths = BTreeSet::from_iter([path.clone()]);
-                self.state = State::Read { path, kind, meta };
-                VdirCoroutineState::Yielded(VdirYield::WantsFileRead(paths))
-            }
-            (State::Read { path, kind, meta }, Some(VdirReply::FileRead(mut map))) => {
-                let path = mem::take(path);
-
-                let Some(contents) = map.remove(&path) else {
-                    let err = VdirItemGetError::Unreadable(path);
-                    return VdirCoroutineState::Complete(Err(err));
-                };
-
-                VdirCoroutineState::Complete(Ok(VdirItem {
-                    path,
-                    kind: *kind,
-                    contents,
-                    meta: *meta,
-                }))
-            }
-            (_, arg) => {
-                let err = VdirItemGetError::UnexpectedArg(arg);
-                VdirCoroutineState::Complete(Err(err))
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
-enum State {
-    Locate(VdirItemLocate),
-    Stat {
-        path: VdirPath,
-        kind: VdirItemKind,
-    },
-    Read {
-        path: VdirPath,
-        kind: VdirItemKind,
-        meta: VdirFileMeta,
-    },
-}
-
-impl fmt::Display for State {
+impl fmt::Display for VdirItemGetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Locate(_) => f.write_str("locate item"),
-            Self::Stat { .. } => f.write_str("stat item"),
-            Self::Read { .. } => f.write_str("read item"),
+            Self::Locate(err) => fmt::Display::fmt(err, f),
+            Self::Unreadable(path) => {
+                write!(f, "Vdir item get failed: cannot read item file {path}")
+            }
+            Self::Fs(err) => fmt::Display::fmt(err, f),
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use alloc::collections::BTreeMap;
-
-    use super::*;
-
-    #[test]
-    fn locates_then_reads_contents() {
-        let mut cor = VdirItemGet::new("root/contacts", "alice", VdirItemGetOptions::default());
-
-        match cor.resume(None) {
-            VdirCoroutineState::Yielded(VdirYield::WantsFileExists(_)) => {}
-            state => panic!("expected WantsFileExists, got {state:?}"),
+impl Error for VdirItemGetError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Locate(err) => err.source(),
+            Self::Unreadable(_) => None,
+            Self::Fs(err) => err.source(),
         }
-
-        let vcf = VdirPath::from("root/contacts/alice.vcf");
-        let mut exists = BTreeMap::new();
-        exists.insert(vcf.clone(), true);
-        exists.insert(VdirPath::from("root/contacts/alice.ics"), false);
-
-        let paths = match cor.resume(Some(VdirReply::FileExists(exists))) {
-            VdirCoroutineState::Yielded(VdirYield::WantsFileMeta(paths)) => paths,
-            state => panic!("expected WantsFileMeta, got {state:?}"),
-        };
-        assert!(paths.contains(&vcf));
-
-        let meta = VdirFileMeta {
-            size: 11,
-            ..Default::default()
-        };
-        let metas = BTreeMap::from_iter([(vcf.clone(), meta)]);
-        let paths = match cor.resume(Some(VdirReply::FileMeta(metas))) {
-            VdirCoroutineState::Yielded(VdirYield::WantsFileRead(paths)) => paths,
-            state => panic!("expected WantsFileRead, got {state:?}"),
-        };
-        assert!(paths.contains(&vcf));
-
-        let mut contents = BTreeMap::new();
-        contents.insert(vcf.clone(), b"BEGIN:VCARD".to_vec());
-        let item = match cor.resume(Some(VdirReply::FileRead(contents))) {
-            VdirCoroutineState::Complete(Ok(item)) => item,
-            state => panic!("expected Complete(Ok), got {state:?}"),
-        };
-        assert_eq!(item.path, vcf);
-        assert_eq!(item.kind, VdirItemKind::Vcard);
-        assert_eq!(item.contents, b"BEGIN:VCARD");
-        assert_eq!(item.meta, meta);
     }
+}
 
-    #[test]
-    fn unread_file_returns_error() {
-        let mut cor = VdirItemGet::new("root/contacts", "alice", VdirItemGetOptions::default());
-        let _ = cor.resume(None);
-
-        let vcf = VdirPath::from("root/contacts/alice.vcf");
-        let exists = BTreeMap::from_iter([(vcf.clone(), true)]);
-        let _ = cor.resume(Some(VdirReply::FileExists(exists)));
-
-        let metas = BTreeMap::from_iter([(vcf.clone(), VdirFileMeta::default())]);
-        let _ = cor.resume(Some(VdirReply::FileMeta(metas)));
-
-        let err = match cor.resume(Some(VdirReply::FileRead(BTreeMap::new()))) {
-            VdirCoroutineState::Complete(Err(err)) => err,
-            state => panic!("expected Complete(Err), got {state:?}"),
-        };
-        assert!(matches!(err, VdirItemGetError::Unreadable(path) if path == vcf));
+impl From<VdirItemLocateError> for VdirItemGetError {
+    fn from(err: VdirItemLocateError) -> Self {
+        Self::Locate(err)
     }
+}
 
-    #[test]
-    fn locate_error_is_forwarded() {
-        let mut cor = VdirItemGet::new("root/contacts", "alice", VdirItemGetOptions::default());
-        let _ = cor.resume(None);
-
-        let err = match cor.resume(Some(VdirReply::DirCreate)) {
-            VdirCoroutineState::Complete(Err(err)) => err,
-            state => panic!("expected Complete(Err), got {state:?}"),
-        };
-        assert!(matches!(err, VdirItemGetError::Locate(_)));
+impl From<VdirFsError> for VdirItemGetError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
     }
+}
+
+/// Locates the item `id` in `collection`, stats it, then reads it.
+pub async fn vdir_item_get<V: VdirIo>(
+    io: Io<V>,
+    collection: &VdirPath,
+    id: &str,
+) -> Result<VdirItem, VdirItemGetError> {
+    let VdirItemLocateOutput { path, kind } = vdir_item_locate(io, collection, id).await?;
+
+    let Some(meta) = file_meta(io, &path).await? else {
+        return Err(VdirItemGetError::Unreadable(path));
+    };
+
+    let contents = io.file_read(path.as_str()).await.map_err(at(&path))?;
+
+    Ok(VdirItem {
+        path,
+        kind,
+        contents,
+        meta,
+    })
 }

@@ -3,7 +3,7 @@ name = "io-vdir"
 description = "Vdir client library for Rust"
 version = "0.3.0"
 authors = ["Clément DOUIN (soywod) <pimalaya.org@posteo.net>"]
-rust-version = "1.87"
+rust-version = "1.92"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 categories = ["api-bindings", "filesystem", "no-std"]
@@ -18,7 +18,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["client", "serde"]
-client = ["dep:getrandom"]
+client = []
+ical = ["pim", "dep:ical-rs"]
+pim = ["client", "dep:io-pim", "dep:secrecy"]
 serde = ["dep:serde"]
 
 [[example]]
@@ -26,12 +28,50 @@ name = "std_store_item"
 path = "examples/std_store_item.rs"
 required-features = ["client"]
 
+[[test]]
+name = "client"
+path = "tests/client.rs"
+required-features = ["client"]
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+required-features = ["client"]
+
+[[test]]
+name = "pim"
+path = "tests/pim.rs"
+required-features = ["ical"]
+
 [dev-dependencies]
+chrono = { version = "0.4", default-features = false }
 env_logger = "0.11"
+io-fs-std = { version = "0.1", default-features = false }
+io-process-std = { version = "0.1", default-features = false }
+io-random-std = { version = "0.1", default-features = false }
 tempfile = "3.20"
 
 [dependencies]
-getrandom = { version = "0.4", default-features = false, optional = true }
+ical-rs = { version = "0.7.3", default-features = false, features = ["parser"], optional = true }
+io-free = { version = "0.1", default-features = false }
+io-fs = { version = "0.1", default-features = false }
+io-pim = { version = "0.1", default-features = false, optional = true }
+io-random = { version = "0.1", default-features = false }
 log = { version = "0.4", default-features = false }
+secrecy = { version = "0.10", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
-thiserror = { version = "2", default-features = false }
+
+[patch.crates-io]
+io-env = { git = "https://github.com/pimalaya/io-env", branch = "master" }
+io-free = { git = "https://github.com/pimalaya/io-free", branch = "master" }
+io-fs = { git = "https://github.com/pimalaya/io-fs", branch = "master" }
+io-fs-std = { git = "https://github.com/pimalaya/io-fs-std", branch = "master" }
+io-notify = { git = "https://github.com/pimalaya/io-notify", branch = "master" }
+io-pim = { git = "https://github.com/pimalaya/io-pim", branch = "master" }
+io-process = { git = "https://github.com/pimalaya/io-process", branch = "master" }
+io-process-std = { git = "https://github.com/pimalaya/io-process-std", branch = "master" }
+io-random = { git = "https://github.com/pimalaya/io-random", branch = "master" }
+io-random-std = { git = "https://github.com/pimalaya/io-random-std", branch = "master" }
+io-sasl = { git = "https://github.com/pimalaya/io-sasl", branch = "master" }
+io-time = { git = "https://github.com/pimalaya/io-time", branch = "master" }
+pimalaya-config = { git = "https://github.com/pimalaya/config", branch = "master" }

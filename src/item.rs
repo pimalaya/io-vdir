@@ -1,7 +1,9 @@
+//! # Vdir items
+//!
 //! Vdir items: the [`VdirItem`] handle, its [`VdirItemKind`] and the
-//! [`VdirItemEntry`] a listing names it by, plus the I/O-free
-//! coroutines for the item lifecycle (store, get, list, read, locate,
-//! copy, move, delete).
+//! [`VdirItemEntry`] a listing names it by, the [`VdirRandom`] bytes a
+//! write names its files after, plus the I/O-free coroutines for the item
+//! lifecycle (store, get, list, read, locate, copy, move, delete).
 //!
 //! An item is a single vCard ([RFC 6350]) or iCalendar ([RFC 5545])
 //! file, as laid out by the [vdir specification]. The coroutine
@@ -15,6 +17,11 @@
 use core::hash::{Hash, Hasher};
 
 use alloc::{string::String, vec::Vec};
+
+use io_free::{io::Io, vocab::Yields};
+use io_random::{RandomAsk, RandomBytes, RandomError};
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
 
 use crate::{
     coroutine::VdirFileMeta,
@@ -40,14 +47,53 @@ pub(crate) const ICS: &str = "ics";
 /// or a metadata file.
 pub(crate) const TMP: &str = "tmp";
 
-/// Number of random bytes an item's temporary file name is built from.
+/// Number of random bytes a temporary file name is built from.
 pub(crate) const TMP_LEN: usize = 8;
+
+/// Number of random bytes a fresh UUIDv4 id is built from.
+pub(crate) const UUID_LEN: usize = 16;
+
+/// The random bytes an operation writing a file names its files after:
+/// its temporary files, and the item itself when a store is given no id.
+///
+/// Randomness is given to the coroutine before it runs: the core asks for
+/// none, so the same bytes give the same names. [`VdirRandom::draw`]
+/// asks them of the host's secure source.
+///
+/// Each operation needs fresh bytes: reused, they name the files of an
+/// earlier operation, and the operation fails, a store minting its id
+/// finding the item minted first and a write finding a temporary file
+/// still there. There is no default, which would be such a reuse.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct VdirRandom {
+    /// The bytes of the temporary file names, written as lowercase
+    /// hexadecimal digits.
+    pub tmp: [u8; TMP_LEN],
+    /// The bytes of a minted id, formatted as a UUIDv4; unused when the
+    /// caller gives the id.
+    pub id: [u8; UUID_LEN],
+}
+
+impl VdirRandom {
+    /// Asks the host the bytes of the next names, from its secure source,
+    /// in one [`RandomBytes`] request.
+    pub async fn draw<V: Yields<RandomBytes>>(io: Io<V>) -> Result<Self, RandomError> {
+        let bytes = io.random_bytes(TMP_LEN + UUID_LEN).await?;
+
+        let mut tmp = [0; TMP_LEN];
+        let mut id = [0; UUID_LEN];
+        tmp.copy_from_slice(&bytes[..TMP_LEN]);
+        id.copy_from_slice(&bytes[TMP_LEN..]);
+
+        Ok(Self { tmp, id })
+    }
+}
 
 /// Kind of a Vdir item.
 ///
 /// Either an iCalendar component (`.ics`) or a vCard (`.vcf`).
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum VdirItemKind {
     /// iCalendar variant: event, task, alarm, or any valid iCalendar
     /// component.
@@ -82,7 +128,7 @@ impl VdirItemKind {
 /// never decodes them, leaving the choice of vCard or iCalendar
 /// parser to the caller.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct VdirItem {
     /// On-disk path of the item file.
     pub path: VdirPath,
@@ -126,7 +172,7 @@ impl AsRef<VdirPath> for VdirItem {
 
 /// A Vdir item as a listing names it, without its bytes.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct VdirItemEntry {
     /// Id of the item: its file stem.
     pub id: String,

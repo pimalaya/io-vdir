@@ -1,270 +1,123 @@
+//! # Collection update
+//!
 //! I/O-free coroutine rewriting Vdir collection metadata atomically.
 //!
 //! Writes each non-empty metadata field (`display_name`,
-//! `description`, `color`) to a temporary file, then renames it onto
-//! the canonical name.
+//! `description`, `color`) to a temporary file named after random
+//! bytes, `<name>.<random>.tmp`, flushes it, then renames it onto the
+//! canonical name and flushes the collection directory; removes the
+//! file of every other field.
 //!
-//! # Example
+//! ## Example
 //!
 //! ```rust,no_run
-//! use std::fs;
-//!
+//! # #[cfg(feature = "client")]
+//! # {
+//! use io_free::app;
 //! use io_vdir::{
-//!     collection::{VdirCollection, update::*},
-//!     coroutine::*,
+//!     client::VdirRun,
+//!     collection::VdirCollection,
 //! };
 //!
+//! app! {
+//!     fs: io_fs_std;
+//!     random: io_random_std;
+//! }
+//!
+//! let mut app = App::new(&());
 //! let mut collection = VdirCollection::from_path("/tmp/vdir/contacts");
 //! collection.display_name = Some("Contacts".into());
-//! let opts = VdirCollectionUpdateOptions::default();
-//! let mut coroutine = VdirCollectionUpdate::new(collection, opts);
-//! let mut arg = None;
 //!
-//! loop {
-//!     match coroutine.resume(arg.take()) {
-//!         VdirCoroutineState::Yielded(VdirYield::WantsFileCreate(files)) => {
-//!             for (path, bytes) in files {
-//!                 fs::write(path.as_str(), bytes).unwrap();
-//!             }
-//!             arg = Some(VdirReply::FileCreate);
-//!         }
-//!         VdirCoroutineState::Yielded(VdirYield::WantsRename(pairs)) => {
-//!             for (from, to) in pairs {
-//!                 fs::rename(from.as_str(), to.as_str()).unwrap();
-//!             }
-//!             arg = Some(VdirReply::Rename);
-//!         }
-//!         VdirCoroutineState::Complete(Ok(())) => break,
-//!         VdirCoroutineState::Complete(Err(err)) => panic!("{err}"),
-//!         state => panic!("unexpected state {state:?}"),
-//!     }
-//! }
+//! app.vdir_collection_update(&collection).unwrap();
+//! # }
 //! ```
 
-use core::{fmt, mem};
+use core::{error::Error, fmt};
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    format,
-    string::String,
-    vec::Vec,
-};
+use alloc::vec::Vec;
 
-use thiserror::Error;
+use io_free::io::Io;
 
 use crate::{
-    collection::{COLOR, DESCRIPTION, DISPLAYNAME, VdirCollection},
-    coroutine::*,
-    item::TMP,
-    path::VdirPath,
+    collection::{COLOR, DESCRIPTION, DISPLAYNAME, VdirCollection, meta_publish},
+    coroutine::{VdirFsError, VdirIo, file_remove},
+    item::VdirRandom,
 };
 
-/// Failure causes during a [`VdirCollectionUpdate`] step.
-#[derive(Clone, Debug, Error)]
+/// Failure causes of [`vdir_collection_update`].
+#[derive(Clone, Debug)]
 pub enum VdirCollectionUpdateError {
-    /// The driver fed back a reply that does not match the pending
-    /// request.
-    #[error("Vdir collection update failed: unexpected arg {0:?}")]
-    UnexpectedArg(Option<VdirReply>),
+    /// A filesystem request of the update failed.
+    Fs(VdirFsError),
 }
 
-/// Options for [`VdirCollectionUpdate::new`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct VdirCollectionUpdateOptions {}
-
-/// Rewrites Vdir collection metadata atomically via temp files.
-#[derive(Debug)]
-pub struct VdirCollectionUpdate {
-    state: State,
-    #[allow(dead_code)]
-    opts: VdirCollectionUpdateOptions,
-}
-
-impl VdirCollectionUpdate {
-    /// Creates a new coroutine that will write the metadata of
-    /// `collection` to disk.
-    pub fn new(collection: VdirCollection, opts: VdirCollectionUpdateOptions) -> Self {
-        Self {
-            opts,
-            state: State::Start(collection),
-        }
-    }
-}
-
-impl VdirCoroutine for VdirCollectionUpdate {
-    type Yield = VdirYield;
-    type Return = Result<(), VdirCollectionUpdateError>;
-
-    fn resume(&mut self, arg: Option<VdirReply>) -> VdirCoroutineState<Self::Yield, Self::Return> {
-        match (&mut self.state, arg) {
-            (State::Start(collection), None) => {
-                let collection = mem::take(collection);
-                let mut files = BTreeMap::new();
-                let mut renames = Vec::new();
-                let mut removals = BTreeSet::new();
-
-                // NOTE: the collection is a desired state, not a patch, so a
-                // field it does not carry is one the collection should not
-                // have: its file goes. Writing only what is set would leave a
-                // cleared description on disk and report success.
-                let mut field = |name: &str, value: Option<String>| {
-                    let final_path = collection.path.join(name);
-                    match value.filter(|value| !value.is_empty()) {
-                        Some(value) => {
-                            let tmp_path = final_path.with_file_name(&format!("{name}.{TMP}"));
-                            files.insert(tmp_path.clone(), value.into_bytes());
-                            renames.push((tmp_path, final_path));
-                        }
-                        None => {
-                            removals.insert(final_path);
-                        }
-                    }
-                };
-
-                field(DISPLAYNAME, collection.display_name.clone());
-                field(DESCRIPTION, collection.description.clone());
-                field(COLOR, collection.color.clone());
-
-                if files.is_empty() {
-                    self.state = State::RemoveFiles;
-                    return VdirCoroutineState::Yielded(VdirYield::WantsFileRemove(removals));
-                }
-
-                self.state = State::CreateFile { renames, removals };
-                VdirCoroutineState::Yielded(VdirYield::WantsFileCreate(files))
-            }
-            (State::CreateFile { renames, removals }, Some(VdirReply::FileCreate)) => {
-                let renames = mem::take(renames);
-                let removals = mem::take(removals);
-                self.state = State::Rename { removals };
-                VdirCoroutineState::Yielded(VdirYield::WantsRename(renames))
-            }
-            (State::Rename { removals }, Some(VdirReply::Rename)) => {
-                let removals = mem::take(removals);
-                if removals.is_empty() {
-                    return VdirCoroutineState::Complete(Ok(()));
-                }
-
-                self.state = State::RemoveFiles;
-                VdirCoroutineState::Yielded(VdirYield::WantsFileRemove(removals))
-            }
-            (State::RemoveFiles, Some(VdirReply::FileRemove)) => {
-                VdirCoroutineState::Complete(Ok(()))
-            }
-            (_, arg) => {
-                let err = VdirCollectionUpdateError::UnexpectedArg(arg);
-                VdirCoroutineState::Complete(Err(err))
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
-enum State {
-    Start(VdirCollection),
-    CreateFile {
-        renames: Vec<(VdirPath, VdirPath)>,
-        removals: BTreeSet<VdirPath>,
-    },
-    Rename {
-        removals: BTreeSet<VdirPath>,
-    },
-    RemoveFiles,
-}
-
-impl fmt::Display for State {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl VdirCollectionUpdateError {
+    /// The error this one forwards, message and source alike.
+    fn inner(&self) -> &(dyn Error + 'static) {
         match self {
-            Self::Start(_) => f.write_str("start"),
-            Self::CreateFile { .. } => f.write_str("write metadata into tmp"),
-            Self::Rename { .. } => f.write_str("rename into place"),
-            Self::RemoveFiles => f.write_str("remove cleared metadata"),
+            Self::Fs(err) => err,
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl fmt::Display for VdirCollectionUpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.inner(), f)
+    }
+}
 
-    #[test]
-    fn writes_temp_files_then_renames() {
-        let collection = VdirCollection {
-            path: VdirPath::from("root/contacts"),
-            display_name: Some("Contacts".into()),
-            description: None,
-            color: None,
-        };
-        let mut cor = VdirCollectionUpdate::new(collection, VdirCollectionUpdateOptions::default());
+impl Error for VdirCollectionUpdateError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.inner().source()
+    }
+}
 
-        let files = match cor.resume(None) {
-            VdirCoroutineState::Yielded(VdirYield::WantsFileCreate(files)) => files,
-            state => panic!("expected WantsFileCreate, got {state:?}"),
-        };
-        let tmp = VdirPath::from("root/contacts/displayname.tmp");
-        assert!(files.contains_key(&tmp));
+impl From<VdirFsError> for VdirCollectionUpdateError {
+    fn from(err: VdirFsError) -> Self {
+        Self::Fs(err)
+    }
+}
 
-        let pairs = match cor.resume(Some(VdirReply::FileCreate)) {
-            VdirCoroutineState::Yielded(VdirYield::WantsRename(pairs)) => pairs,
-            state => panic!("expected WantsRename, got {state:?}"),
-        };
-        assert_eq!(
-            pairs,
-            vec![(tmp, VdirPath::from("root/contacts/displayname"))]
-        );
+/// Writes the metadata of `collection` to disk, as a desired state.
+///
+/// Each non-empty field is written to a temporary file named after
+/// `random` and flushed, then every one is renamed into place and the
+/// collection directory flushed; the file of a field absent or empty is
+/// removed after, a file already gone counting as removed, and asks no
+/// flush. A missing collection directory is created before its first
+/// metadata file is written. A temporary file already there fails the
+/// update with
+/// [`FsError::AlreadyExists`](io_fs::FsError::AlreadyExists) naming
+/// it; a failure past the first temporary file removes those not renamed
+/// yet. Each update needs a `random` given to no other operation.
+pub async fn vdir_collection_update<V: VdirIo>(
+    io: Io<V>,
+    collection: &VdirCollection,
+    random: &VdirRandom,
+) -> Result<(), VdirCollectionUpdateError> {
+    let dir = &collection.path;
 
-        // NOTE: the two fields the collection does not carry are cleared,
-        // so their files are removed after the rename.
-        let removals = match cor.resume(Some(VdirReply::Rename)) {
-            VdirCoroutineState::Yielded(VdirYield::WantsFileRemove(removals)) => removals,
-            state => panic!("expected WantsFileRemove, got {state:?}"),
-        };
-        assert!(removals.contains(&VdirPath::from("root/contacts/description")));
-        assert!(removals.contains(&VdirPath::from("root/contacts/color")));
-        assert!(!removals.contains(&VdirPath::from("root/contacts/displayname")));
+    let fields = [
+        (DISPLAYNAME, &collection.display_name),
+        (DESCRIPTION, &collection.description),
+        (COLOR, &collection.color),
+    ];
 
-        match cor.resume(Some(VdirReply::FileRemove)) {
-            VdirCoroutineState::Complete(Ok(())) => {}
-            state => panic!("expected Complete(Ok), got {state:?}"),
+    let mut values = Vec::new();
+    let mut removals = Vec::new();
+
+    for (name, value) in fields {
+        match value.as_deref().filter(|value| !value.is_empty()) {
+            Some(value) => values.push((name, value)),
+            None => removals.push(dir.join(name)),
         }
     }
 
-    #[test]
-    fn no_metadata_removes_every_file() {
-        let mut cor = VdirCollectionUpdate::new(
-            VdirCollection::from_path("root/contacts"),
-            VdirCollectionUpdateOptions::default(),
-        );
+    meta_publish(io, dir, &values, random).await?;
 
-        // NOTE: a collection carrying no metadata at all asks for nothing to
-        // be written and for all three files to go.
-        let removals = match cor.resume(None) {
-            VdirCoroutineState::Yielded(VdirYield::WantsFileRemove(removals)) => removals,
-            state => panic!("expected WantsFileRemove, got {state:?}"),
-        };
-        assert_eq!(removals.len(), 3);
-
-        match cor.resume(Some(VdirReply::FileRemove)) {
-            VdirCoroutineState::Complete(Ok(())) => {}
-            state => panic!("expected Complete(Ok), got {state:?}"),
-        }
+    for path in removals {
+        file_remove(io, &path).await?;
     }
 
-    #[test]
-    fn unexpected_reply_returns_error() {
-        let collection = VdirCollection {
-            path: VdirPath::from("root/contacts"),
-            display_name: Some("Contacts".into()),
-            description: None,
-            color: None,
-        };
-        let mut cor = VdirCollectionUpdate::new(collection, VdirCollectionUpdateOptions::default());
-        let _ = cor.resume(None);
-
-        let err = match cor.resume(Some(VdirReply::DirExists(BTreeMap::new()))) {
-            VdirCoroutineState::Complete(Err(err)) => err,
-            state => panic!("expected Complete(Err), got {state:?}"),
-        };
-        assert!(matches!(err, VdirCollectionUpdateError::UnexpectedArg(_)));
-    }
+    Ok(())
 }
